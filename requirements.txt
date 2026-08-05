@@ -1,0 +1,9 @@
+# SolidWorks MCP Server dependencies
+#
+# Deliberately minimal: no SolidWorks.Interop.* assemblies, no .NET runtime, no
+# generated type-library cache. The compatibility layer resolves API differences
+# at runtime through late binding, which is what allows one install to drive
+# SolidWorks 2018 through 2026.
+
+mcp>=1.2.0
+pywin32>=306; sys_platform == "win32"
