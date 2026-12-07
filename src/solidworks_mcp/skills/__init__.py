@@ -7,8 +7,7 @@ import mimetypes
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from importlib.resources import files
-from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -72,7 +71,7 @@ class SkillAsset:
     content_by_uri: dict[str, tuple[bytes, str]]
 
 
-def _iter_files(directory: Traversable, prefix: str = "") -> Iterator[tuple[str, Traversable]]:
+def _iter_files(directory: Path, prefix: str = "") -> Iterator[tuple[str, Path]]:
     for item in sorted(directory.iterdir(), key=lambda path: path.name):
         relative_path = f"{prefix}/{item.name}" if prefix else item.name
         if item.is_file():
@@ -103,7 +102,7 @@ def _parse_frontmatter(content: bytes, skill_directory: str) -> dict[str, Any]:
 
 
 def _load_assets() -> tuple[SkillAsset, ...]:
-    package_root = files(__name__)
+    package_root = Path(__file__).parent
     assets: list[SkillAsset] = []
     for skill_directory in sorted(package_root.iterdir(), key=lambda path: path.name):
         if not skill_directory.is_dir():
