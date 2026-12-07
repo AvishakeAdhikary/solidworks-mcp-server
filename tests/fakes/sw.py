@@ -1,0 +1,713 @@
+"""Fake SolidWorks application, documents, managers, features and mates.
+
+Faithful to the pywin32 late-binding shapes the production code is written
+against:
+
+* COM members are capitalised. A member the build does not expose raises
+  ``AttributeError`` -- exactly what ``compat.has_member``/``invoke_first`` key on.
+* Methods are callables; object-valued properties are plain (non-callable) values.
+* Any member can be made to fail: return null, raise a COM error, or vanish.
+* Every capitalised member call is recorded in ``obj.calls`` for assertions.
+"""
+
+from __future__ import annotations
+
+from itertools import count
+
+from .geometry import FakeBody
+
+_UNSET = object()
+_feature_ids = count(1)
+
+
+class FakeComError(Exception):
+    """Shaped like ``pywintypes.com_error``: (hresult, text, excepinfo, argerr)."""
+
+    def __init__(self, text: str = "Exception occurred.", hresult: int = -2147352567):
+        super().__init__(hresult, text, None, None)
+
+
+class FakeVariant:
+    """Stand-in for ``win32com.client.VARIANT``; by-ref out-params write ``.value``."""
+
+    def __init__(self, kind: str, value):
+        self.kind = kind
+        self.value = value
+
+    def __repr__(self):
+        return f"FakeVariant({self.kind}, {self.value!r})"
+
+
+class FakeVariants:
+    """VARIANT backend for ``compat.set_variant_backend`` when pywin32 is absent."""
+
+    def null_dispatch(self):
+        return FakeVariant("dispatch", None)
+
+    def dispatch_array(self, items):
+        return FakeVariant("dispatch_array", list(items))
+
+    def double_array(self, values):
+        return FakeVariant("double_array", list(values))
+
+    def int_array(self, values):
+        return FakeVariant("int_array", list(values))
+
+    def byref_int(self, initial):
+        return FakeVariant("byref_int", initial)
+
+    def byref_str(self, initial):
+        return FakeVariant("byref_str", initial)
+
+    def byref_variant(self):
+        return FakeVariant("byref_variant", None)
+
+    def byref_bool(self, initial):
+        return FakeVariant("byref_bool", initial)
+
+    def is_dispatch(self, value):
+        return False
+
+    def call_method(self, obj, name, args):
+        return getattr(obj, name)(*args)
+
+    def set_indexed_property(self, obj, name, index, value):
+        store = getattr(obj, name, None)
+        if not isinstance(store, dict):
+            store = {}
+            setattr(obj, name, store)
+        store[index] = value
+
+
+def unwrap(value):
+    """The Python value inside a VARIANT (pywin32 or fake), else the value itself."""
+    inner = getattr(value, "value", _UNSET)
+    if inner is not _UNSET and type(value).__name__ in {"FakeVariant", "VARIANT"}:
+        return inner
+    return value
+
+
+def set_out(variant, value) -> None:
+    """Write a by-reference out-parameter, the way SolidWorks fills ``ref`` args."""
+    if variant is not None and hasattr(variant, "value"):
+        variant.value = value
+
+
+class FakeComObject:
+    """Base class: call recording, per-member failure injection, dynamic members."""
+
+    def __init__(self):
+        object.__setattr__(self, "calls", [])
+        object.__setattr__(self, "_overrides", {})
+        object.__setattr__(self, "_missing", set())
+        object.__setattr__(self, "_handlers", {})
+
+    # -- test controls -----------------------------------------------------
+
+    def fail(self, name: str, *, returns=None, raises: Exception | None = None, missing: bool = False):
+        """Make ``name`` return ``returns`` (default null), raise, or not exist."""
+        if missing:
+            self._missing.add(name)
+        elif raises is not None:
+            self._overrides[name] = ("raise", raises)
+        else:
+            self._overrides[name] = ("return", returns)
+        return self
+
+    def restore(self, name: str):
+        self._overrides.pop(name, None)
+        self._missing.discard(name)
+        return self
+
+    def handle(self, name: str, func):
+        """Expose ``name`` as a method implemented by ``func(*args)``."""
+        self._handlers[name] = func
+        return self
+
+    def called(self, name: str) -> list[tuple]:
+        """Argument tuples of every call to ``name``."""
+        return [args for member, args in self.calls if member == name]
+
+    # -- attribute protocol ------------------------------------------------
+
+    def __getattribute__(self, name):
+        get = object.__getattribute__
+        if not name[:1].isupper():
+            return get(self, name)
+
+        if name in get(self, "_missing"):
+            raise AttributeError(f"<fake COM>.{name}")
+        calls = get(self, "calls")
+
+        overrides = get(self, "_overrides")
+        if name in overrides:
+            mode, payload = overrides[name]
+
+            def stub(*args):
+                calls.append((name, args))
+                if mode == "raise":
+                    raise payload
+                return payload
+
+            return stub
+
+        handlers = get(self, "_handlers")
+        if name in handlers:
+            func = handlers[name]
+
+            def handled(*args):
+                calls.append((name, args))
+                return func(*args)
+
+            return handled
+
+        value = get(self, name)
+        if callable(value) and hasattr(value, "__self__"):
+
+            def recorded(*args):
+                calls.append((name, args))
+                return value(*args)
+
+            return recorded
+        return value
+
+
+# ---------------------------------------------------------------------------
+# Features and feature data
+# ---------------------------------------------------------------------------
+
+
+class FakeDefinition(FakeComObject):
+    """A feature-data object (``IHemFeatureData``, ``IGearMateFeatureData``...).
+
+    Arbitrary properties are passed as keyword arguments and stay settable.
+    """
+
+    def __init__(self, type_name: str = "FeatureData", **properties):
+        super().__init__()
+        self.TypeName = type_name
+        self.accessed = False
+        self.released = False
+        for key, value in properties.items():
+            setattr(self, key, value)
+
+    def AccessSelections(self, top_doc, component):
+        self.accessed = True
+        return True
+
+    def ReleaseSelectionAccess(self):
+        self.released = True
+        self.accessed = False
+
+
+class FakeFeature(FakeComObject):
+    """An ``IFeature`` node in a document's tree."""
+
+    def __init__(
+        self,
+        name: str,
+        type_name: str = "Extrusion",
+        *,
+        faces=None,
+        edges=None,
+        definition=None,
+        specific=None,
+        error_code: int = 0,
+        is_warning: bool = False,
+    ):
+        super().__init__()
+        self.Name = name
+        self.type_name = type_name
+        self.faces = list(faces or [])
+        self.edges = list(edges or [])
+        self.definition = definition
+        self.specific = specific
+        self.error_code = error_code
+        self.is_warning = is_warning
+        self.suppressed = False
+        self.sub_features: list[FakeFeature] = []
+        self.parent: FakeFeature | None = None
+        self.doc: FakeDoc | None = None
+        self.uid = next(_feature_ids)
+        for entity in self.faces + self.edges:
+            entity.feature = self
+
+    # tree links
+    def GetTypeName2(self):
+        return self.type_name
+
+    def GetTypeName(self):
+        return self.type_name
+
+    def GetNextFeature(self):
+        if self.doc is None or self not in self.doc.features:
+            return None
+        index = self.doc.features.index(self)
+        return self.doc.features[index + 1] if index + 1 < len(self.doc.features) else None
+
+    def GetFirstSubFeature(self):
+        return self.sub_features[0] if self.sub_features else None
+
+    def GetNextSubFeature(self):
+        if self.parent is None:
+            return None
+        siblings = self.parent.sub_features
+        index = siblings.index(self)
+        return siblings[index + 1] if index + 1 < len(siblings) else None
+
+    def add_sub_feature(self, feature: FakeFeature) -> FakeFeature:
+        feature.parent = self
+        feature.doc = self.doc
+        self.sub_features.append(feature)
+        return feature
+
+    # geometry produced by the feature
+    def GetFaces(self):
+        return tuple(self.faces) if self.faces else None
+
+    def GetEdges(self):
+        return tuple(self.edges) if self.edges else None
+
+    # definition editing
+    def GetDefinition(self):
+        return self.definition
+
+    def ModifyDefinition(self, definition, top_doc, component):
+        definition.accessed = False
+        return True
+
+    def GetSpecificFeature2(self):
+        return self.specific
+
+    # state
+    def GetErrorCode2(self, *out):
+        if out:
+            set_out(out[0], self.is_warning)
+            return self.error_code
+        return (self.error_code, self.is_warning)
+
+    def SetSuppression2(self, state, config_option, config_names):
+        self.suppressed = state == 0
+        return True
+
+    def IsSuppressed(self):
+        return self.suppressed
+
+    def Select2(self, append, mark):
+        if self.doc is not None:
+            self.doc._select(self, append, mark)
+        return True
+
+
+class FakeSketch(FakeFeature):
+    def __init__(self, name: str):
+        super().__init__(name, "ProfileFeature")
+        self.segments: list = []
+
+    def GetSketchSegments(self):
+        return tuple(self.segments) if self.segments else None
+
+    def GetConstrainedStatus(self):
+        return 2
+
+
+class FakeSegment(FakeComObject):
+    def __init__(self, kind: str, *points):
+        super().__init__()
+        self.kind = kind
+        self.points = points
+        self.ConstructionGeometry = False
+
+    def Select4(self, append, data):
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Managers
+# ---------------------------------------------------------------------------
+
+
+class _SelectData:
+    def __init__(self):
+        self.Mark = 0
+
+
+class FakeSelectionManager(FakeComObject):
+    def __init__(self):
+        super().__init__()
+        self.items: list[tuple[object, int]] = []
+
+    def GetSelectedObjectCount2(self, mark):
+        return len(self.items)
+
+    def GetSelectedObject6(self, index, mark):
+        return self.items[index - 1][0] if 0 < index <= len(self.items) else None
+
+    def GetSelectedObjectType3(self, index, mark):
+        return 0
+
+    def GetSelectedObjectMark(self, index):
+        return self.items[index - 1][1] if 0 < index <= len(self.items) else 0
+
+    def CreateSelectData(self):
+        return _SelectData()
+
+
+class FakeSketchManager(FakeComObject):
+    def __init__(self, doc: FakeDoc):
+        super().__init__()
+        self._doc = doc
+        self.ActiveSketch = None
+        self.AddToDB = False
+        self.DisplayWhenAdded = True
+        self._sketch_count = 0
+
+    def InsertSketch(self, update):
+        if self.ActiveSketch is not None:
+            self.ActiveSketch = None
+            return None
+        self._sketch_count += 1
+        sketch = FakeSketch(f"Sketch{self._sketch_count}")
+        self._doc.add_feature(sketch)
+        self.ActiveSketch = sketch
+        return None
+
+    def _add(self, segment):
+        if self.ActiveSketch is not None:
+            self.ActiveSketch.segments.append(segment)
+        return segment
+
+    def CreateLine(self, *args):
+        return self._add(FakeSegment("line", *args))
+
+    def CreateCenterLine(self, *args):
+        segment = FakeSegment("centerline", *args)
+        segment.ConstructionGeometry = True
+        return self._add(segment)
+
+    def CreateCornerRectangle(self, *args):
+        return tuple(self._add(FakeSegment("line", *args)) for _ in range(4))
+
+    def CreateCenterRectangle(self, *args):
+        return tuple(self._add(FakeSegment("line", *args)) for _ in range(4))
+
+    def CreateCircleByRadius(self, *args):
+        return self._add(FakeSegment("circle", *args))
+
+    def CreateCircle(self, *args):
+        return self._add(FakeSegment("circle", *args))
+
+    def CreatePoint(self, *args):
+        return self._add(FakeSegment("point", *args))
+
+
+class FakeFeatureManager(FakeComObject):
+    """``IFeatureManager``. Creation methods are registered per test via ``creates``."""
+
+    def __init__(self, doc: FakeDoc):
+        super().__init__()
+        self._doc = doc
+        self.definitions: dict[int, object] = {}
+        self.created: list[FakeFeature] = []
+
+    def creates(self, method: str, type_name: str, base_name: str | None = None, *, body=None):
+        """Register ``method`` as a creation API that appends a feature and returns it."""
+
+        def create(*args):
+            feature = self._doc.new_feature(base_name or type_name, type_name)
+            if body is not None:
+                self._doc.bodies = [body]
+                feature.faces = list(body.faces)
+                feature.edges = list(body.edges)
+                for entity in feature.faces + feature.edges:
+                    entity.feature = feature
+            self.created.append(feature)
+            return feature
+
+        return self.handle(method, create)
+
+    def CreateDefinition(self, feature_id):
+        return self.definitions.get(feature_id)
+
+    def CreateFeature(self, definition):
+        feature = self._doc.new_feature(
+            getattr(definition, "TypeName", "Feature"), getattr(definition, "TypeName", "Feature")
+        )
+        feature.definition = definition
+        self.created.append(feature)
+        return feature
+
+    def EditRollback(self, mode, name):
+        return True
+
+
+class FakeExtension(FakeComObject):
+    def __init__(self, doc: FakeDoc):
+        super().__init__()
+        self._doc = doc
+
+    def SelectByID2(self, name, kind, x, y, z, append, mark, callout, option):
+        target = self._doc.find(name) if name else None
+        if target is None:
+            return False
+        self._doc._select(target, append, mark)
+        return True
+
+    def GetWhatsWrongCount(self):
+        return self._doc.whats_wrong
+
+    def NeedsRebuild2(self):
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# Documents
+# ---------------------------------------------------------------------------
+
+
+class FakeDoc(FakeComObject):
+    DOC_TYPE = 1
+
+    def __init__(self, title: str = "Part1", *, bodies=None, default_planes: bool = True):
+        super().__init__()
+        self.title = title
+        self.path = ""
+        self.features: list[FakeFeature] = []
+        self.bodies: list[FakeBody] = list(bodies or [])
+        self.whats_wrong = 0
+        self.rebuilds = 0
+        self.SelectionManager = FakeSelectionManager()
+        self.SketchManager = FakeSketchManager(self)
+        self.FeatureManager = FakeFeatureManager(self)
+        self.Extension = FakeExtension(self)
+        if default_planes:
+            for plane in ("Front Plane", "Top Plane", "Right Plane"):
+                self.add_feature(FakeFeature(plane, "RefPlane"))
+            self.add_feature(FakeFeature("Origin", "OriginProfileFeature"))
+        for body in self.bodies:
+            self._own(body)
+
+    # -- helpers for tests -------------------------------------------------
+
+    def _own(self, body):
+        for entity in list(body.faces) + list(body.edges):
+            entity.owner = self
+
+    def add_feature(self, feature: FakeFeature) -> FakeFeature:
+        feature.doc = self
+        self.features.append(feature)
+        for entity in feature.faces + feature.edges:
+            entity.owner = self
+        return feature
+
+    def new_feature(self, base: str, type_name: str) -> FakeFeature:
+        same = sum(1 for f in self.features if f.type_name == type_name) + 1
+        return self.add_feature(FakeFeature(f"{base}{same}", type_name))
+
+    def find(self, name: str):
+        for feature in self.features:
+            if feature.Name == name:
+                return feature
+            for sub in feature.sub_features:
+                if sub.Name == name:
+                    return sub
+        return None
+
+    def set_bodies(self, *bodies):
+        self.bodies = list(bodies)
+        for body in self.bodies:
+            self._own(body)
+
+    def _select(self, entity, append, mark):
+        manager = self.SelectionManager
+        if not append:
+            manager.items.clear()
+        manager.items.append((entity, mark))
+
+    # -- IModelDoc2 --------------------------------------------------------
+
+    def GetType(self):
+        return self.DOC_TYPE
+
+    def GetTitle(self):
+        return self.title
+
+    def GetPathName(self):
+        return self.path
+
+    def FirstFeature(self):
+        return self.features[0] if self.features else None
+
+    def GetBodies2(self, body_type, visible_only):
+        return tuple(self.bodies) if self.bodies else None
+
+    def ClearSelection2(self, all_):
+        self.SelectionManager.items.clear()
+        return None
+
+    def EditRebuild3(self):
+        self.rebuilds += 1
+        return True
+
+    def ForceRebuild3(self, top_only):
+        self.rebuilds += 1
+        return True
+
+    def EditDelete(self):
+        for entity, _mark in list(self.SelectionManager.items):
+            if isinstance(entity, FakeFeature):
+                if entity in self.features:
+                    self.features.remove(entity)
+                elif entity.parent is not None:
+                    entity.parent.sub_features.remove(entity)
+        self.SelectionManager.items.clear()
+        return True
+
+    def EditSketch(self):
+        return None
+
+
+class FakePart(FakeDoc):
+    DOC_TYPE = 1
+
+
+class FakeTransform:
+    def __init__(self, values=None):
+        self.ArrayData = tuple(values or [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+
+
+class FakeComponent(FakeComObject):
+    def __init__(self, name: str, body: FakeBody | None = None, *, fixed: bool = False):
+        super().__init__()
+        self.Name2 = name
+        self.body = body
+        self.fixed = fixed
+        self.ReferencedConfiguration = "Default"
+        self.Transform2 = FakeTransform()
+        self.selected = False
+
+    def IsFixed(self):
+        return self.fixed
+
+    def IsSuppressed(self):
+        return False
+
+    def GetPathName(self):
+        return f"C:/parts/{self.Name2.rsplit('-', 1)[0]}.sldprt"
+
+    def GetChildren(self):
+        return None
+
+    def GetBodies2(self, body_type):
+        return (self.body,) if self.body is not None else None
+
+    def Select4(self, append, data, show_popup):
+        self.selected = True
+        return True
+
+
+class FakeMate(FakeComObject):
+    """``IMate2``: what ``GetSpecificFeature2`` returns for a mate feature."""
+
+    def __init__(self, type_code: int, alignment: int = 2, entities=()):
+        super().__init__()
+        self.Type = type_code
+        self.Alignment = alignment
+        self.entities = list(entities)
+        self.Flipped = False
+
+    def MateEntity(self, index):
+        return self.entities[index] if 0 <= index < len(self.entities) else None
+
+    def GetMateEntityCount(self):
+        return len(self.entities)
+
+
+class FakeAssembly(FakeDoc):
+    DOC_TYPE = 2
+
+    def __init__(self, title: str = "Assem1", *, components=()):
+        super().__init__(title)
+        self.components = list(components)
+        self.mate_group = self.add_feature(FakeFeature("Mates", "MateGroup"))
+        self.mate_data: dict[int, FakeDefinition] = {}
+        self.next_mate_error = 0
+        for component in self.components:
+            if component.body is not None:
+                self._own(component.body)
+
+    def GetComponents(self, top_level_only):
+        return tuple(self.components) if self.components else None
+
+    def _new_mate(self, type_code, alignment, data=None):
+        index = len(self.mate_group.sub_features) + 1
+        mate = FakeMate(type_code, alignment)
+        feature = FakeFeature(f"Mate{index}", "MateCoincident", specific=mate, definition=data)
+        feature.error_code = self.next_mate_error
+        self.mate_group.add_sub_feature(feature)
+        return mate, feature
+
+    def AddMate5(self, mate_type, align, flip, *rest):
+        error_status = rest[-1] if rest else None
+        mate, _feature = self._new_mate(mate_type, align)
+        set_out(error_status, 1)  # swAddMateError_NoError
+        return mate
+
+    def CreateMateData(self, mate_type):
+        return self.mate_data.get(mate_type)
+
+    def CreateMate(self, data):
+        _mate, feature = self._new_mate(
+            getattr(data, "mate_type", -1), getattr(data, "MateAlignment", 2), data
+        )
+        return feature
+
+
+class FakeApp(FakeComObject):
+    """``ISldWorks``."""
+
+    def __init__(self, doc: FakeDoc | None = None, *, revision: str = "31.1.0"):
+        super().__init__()
+        self.RevisionNumber = revision
+        self.documents: list[FakeDoc] = [doc] if doc is not None else []
+        self.ActiveDoc = doc
+        self.Visible = True
+
+    def activate(self, doc: FakeDoc):
+        if doc not in self.documents:
+            self.documents.append(doc)
+        self.ActiveDoc = doc
+
+    def NewDocument(self, template, paper, width, height):
+        doc = (
+            FakeAssembly(f"Assem{len(self.documents) + 1}")
+            if "asm" in str(template).lower()
+            else FakePart(f"Part{len(self.documents) + 1}")
+        )
+        self.activate(doc)
+        return doc
+
+    def GetUserPreferenceStringValue(self, pref):
+        return ""
+
+    def SetUserPreferenceToggle(self, pref, value):
+        return None
+
+
+def make_session(doc: FakeDoc | None = None, app: FakeApp | None = None, **config):
+    """A real ``SolidWorksSession`` whose application handle is a fake.
+
+    Everything above the COM boundary -- ``require_doc``, ``doc_type``, the STA
+    worker -- is the production code. Call ``session.shutdown()`` when done (the
+    ``sw`` fixture in ``conftest.py`` does).
+    """
+    from solidworks_mcp.com import enums
+    from solidworks_mcp.com.connection import SolidWorksSession
+    from solidworks_mcp.config import Config
+
+    settings = Config(log_file="", **config)
+    session = SolidWorksSession(settings)
+    session._app = app or FakeApp(doc)
+    session._revision = session._app.RevisionNumber
+    session._year = enums.year_for_revision(session._revision)
+    return session

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 
 from ..com import compat, enums, selection
-from ..com.compat import nothing, pm
+from ..com.compat import byref_int, nothing, pm
 from ..com.connection import SolidWorksError, SolidWorksSession
 from ..util import units
 from ..util.result import ToolError, one_of, require
@@ -51,7 +51,7 @@ def _resolve_model_path(session, doc, model_path: str | None) -> str:
         "MODEL_NOT_FOUND",
         "No model_path was given and no saved part or assembly is open.",
         hint="Save the model to disk first -- a drawing view can only reference a saved file -- "
-             "then pass its path, or leave it open.",
+        "then pass its path, or leave it open.",
     )
 
 
@@ -73,6 +73,7 @@ def model_views(doc) -> list:
 # ---------------------------------------------------------------------------
 # add_view
 # ---------------------------------------------------------------------------
+
 
 def add_view(
     session: SolidWorksSession,
@@ -136,22 +137,53 @@ def add_view(
 
     if kind == "section":
         return _add_section_view(
-            session, doc, converter, unit, pos_x, pos_y, scale, label, flip,
-            section_line, section_edge_point,
+            session,
+            doc,
+            converter,
+            unit,
+            pos_x,
+            pos_y,
+            scale,
+            label,
+            flip,
+            section_line,
+            section_edge_point,
         )
 
     resolved_model = _resolve_model_path(session, doc, model_path)
 
     if kind == "flat_pattern":
+        model_loaded = _load_model_for_view(session, doc, resolved_model)
         config = configuration or _active_configuration_of(session, resolved_model) or "Default"
-        report = compat.invoke_first(doc, [
-            ("CreateFlatPatternViewFromModelView3", (
-                resolved_model, config, pos_x, pos_y, 0.0, hide_bend_lines, flip,
-            )),
-            ("CreateFlatPatternViewFromModelView2", (
-                resolved_model, config, pos_x, pos_y, 0.0, hide_bend_lines,
-            )),
-        ])
+        views_before = {pm(v, "Name", default=None) for v in model_views(doc)}
+        report = compat.invoke_first(
+            doc,
+            [
+                (
+                    "CreateFlatPatternViewFromModelView3",
+                    (
+                        resolved_model,
+                        config,
+                        pos_x,
+                        pos_y,
+                        0.0,
+                        hide_bend_lines,
+                        flip,
+                    ),
+                ),
+                (
+                    "CreateFlatPatternViewFromModelView2",
+                    (
+                        resolved_model,
+                        config,
+                        pos_x,
+                        pos_y,
+                        0.0,
+                        hide_bend_lines,
+                    ),
+                ),
+            ],
+        )
         if not report.ok:
             raise SolidWorksError(
                 "VIEW_CREATION_FAILED",
@@ -161,13 +193,31 @@ def add_view(
                 {"attempts": report.diagnostic()},
             )
         view = report.value
-        detail = {"configuration": config, "hide_bend_lines": hide_bend_lines}
+        if not compat.is_com_object(view):
+            # Verified on 2023: CreateFlatPatternViewFromModelView2 (and the original
+            # form) return the bool True instead of the view -- and on a part where
+            # the 3 form returned null, True with no view added at all. Find the view
+            # that was actually added, or fail instead of reporting a null view.
+            added = [v for v in model_views(doc) if pm(v, "Name", default=None) not in views_before]
+            if not added:
+                raise SolidWorksError(
+                    "VIEW_CREATION_FAILED",
+                    f"No flat-pattern view was added for '{resolved_model}' (configuration "
+                    f"'{config}'). Check that the part's Flat-Pattern feature rebuilds without "
+                    f"errors and that no sketch was left open when it was saved.",
+                    {"attempts": report.diagnostic()},
+                )
+            view = added[-1]
+        detail = {"configuration": config, "hide_bend_lines": hide_bend_lines, "model_loaded": model_loaded}
     else:
         standard_name = enums.VIEW_NAME_BY_TYPE[kind]
-        report = compat.invoke_first(doc, [
-            ("CreateDrawViewFromModelView3", (resolved_model, standard_name, pos_x, pos_y, 0.0)),
-            ("CreateDrawViewFromModelView2", (resolved_model, standard_name, pos_x, pos_y, 0.0)),
-        ])
+        report = compat.invoke_first(
+            doc,
+            [
+                ("CreateDrawViewFromModelView3", (resolved_model, standard_name, pos_x, pos_y, 0.0)),
+                ("CreateDrawViewFromModelView2", (resolved_model, standard_name, pos_x, pos_y, 0.0)),
+            ],
+        )
         if not report.ok:
             raise SolidWorksError(
                 "VIEW_CREATION_FAILED",
@@ -197,12 +247,46 @@ def add_view(
         "view": pm(view, "Name", default=None),
         "view_type": kind,
         "model": resolved_model,
-        "position": {"x": coords[0], "y": coords[1],
-                     "unit": units.parse_unit(unit, converter.default).value},
+        "position": {"x": coords[0], "y": coords[1], "unit": units.parse_unit(unit, converter.default).value},
         "scale": pm(view, "ScaleDecimal", default=scale),
         "display_mode": applied_mode,
         **detail,
     }
+
+
+def _load_model_for_view(session, drawing, model_path: str) -> bool:
+    """Open ``model_path`` silently if it is not loaded, then re-activate the drawing.
+
+    Verified on 2023: ``CreateFlatPatternViewFromModelView3`` returns null when the
+    part is not open (standard views do not need this), and creates the view once
+    it is. Returns whether the model had to be opened; it is left open.
+    """
+    import os
+
+    target = os.path.normcase(os.path.abspath(model_path))
+    for candidate in compat.as_list(pm(session.app, "GetDocuments", default=None)):
+        path = pm(candidate, "GetPathName", default="")
+        if path and os.path.normcase(os.path.abspath(path)) == target:
+            return False
+
+    drawing_title = pm(drawing, "GetTitle", default=None)
+    errors, warnings = byref_int(), byref_int()
+    extension = os.path.splitext(model_path)[1].lower()
+    doc_type = enums.DOC_TYPE_BY_EXT.get(extension, enums.DOC_PART)
+    opened = pm(
+        session.app, "OpenDoc6", model_path, doc_type, enums.OPEN_SILENT, "", errors, warnings, default=None
+    )
+    activate_errors = byref_int()
+    pm(
+        session.app,
+        "ActivateDoc3",
+        drawing_title,
+        False,
+        enums.ACTIVATE_DONT_REBUILD,
+        activate_errors,
+        default=None,
+    )
+    return opened is not None
 
 
 def _active_configuration_of(session, model_path: str) -> str | None:
@@ -233,15 +317,21 @@ def _apply_display_mode(view, display_mode: str | None, kind: str) -> str | None
     else:
         mode, code = "hlv", enums.DISPLAY_MODE_BY_NAME["hlv"]
 
-    report = compat.invoke_bool(view, [
-        ("SetDisplayMode3", (False, code, False, True)),
-        ("SetDisplayMode2", (False, code, False, True, False)),
-    ])
+    report = compat.invoke_bool(
+        view,
+        [
+            # SetDisplayMode4(UseParent, Mode, Facetted, Edges, HiddenLinesOpts), 2021+;
+            # SetDisplayMode3 (4 args) is the live-verified form older builds take.
+            ("SetDisplayMode4", (False, code, False, True, False)),
+            ("SetDisplayMode3", (False, code, False, True)),
+        ],
+    )
     return mode if report.ok else None
 
 
-def _add_section_view(session, doc, converter, unit, pos_x, pos_y, scale, label, flip,
-                      section_line, section_edge_point):
+def _add_section_view(
+    session, doc, converter, unit, pos_x, pos_y, scale, label, flip, section_line, section_edge_point
+):
     """Create a section view from either a drawn cut line or an existing edge."""
     if section_edge_point:
         if len(section_edge_point) < 2:
@@ -253,15 +343,13 @@ def _add_section_view(session, doc, converter, unit, pos_x, pos_y, scale, label,
                 "EDGE_NOT_FOUND",
                 f"No projected edge found at {list(section_edge_point)} to cut along.",
                 hint="Use section_line=[x1, y1, x2, y2] to cut through a feature's interior "
-                     "where no edge exists.",
+                "where no edge exists.",
             )
         cut_description = f"along the edge at {list(section_edge_point)}"
 
     elif section_line:
         if len(section_line) < 4:
-            raise ToolError(
-                "INVALID_PARAMETER", "section_line needs [x1, y1, x2, y2]."
-            )
+            raise ToolError("INVALID_PARAMETER", "section_line needs [x1, y1, x2, y2].")
         x1, y1, x2, y2 = converter.points_to_meters(section_line[:4], unit)
 
         # The cut line must be drawn INSIDE a view's sketch, not on the sheet: a
@@ -307,7 +395,7 @@ def _add_section_view(session, doc, converter, unit, pos_x, pos_y, scale, label,
             "MISSING_PARAMETER",
             "A section view needs section_line=[x1, y1, x2, y2] or section_edge_point=[x, y].",
             hint="Use section_line to cut through a pocket's interior; use section_edge_point "
-                 "when a real edge already lies on the desired cut plane.",
+            "when a real edge already lies on the desired cut plane.",
         )
 
     # Default behaviour (aligned, hatched) is options=0. There is no "auto hatch"
@@ -317,11 +405,15 @@ def _add_section_view(session, doc, converter, unit, pos_x, pos_y, scale, label,
     if flip:
         options |= enums.SECTION_VIEW_CHANGE_DIRECTION
 
-    report = compat.invoke_first(doc, [
-        ("CreateSectionViewAt5", (pos_x, pos_y, 0.0, label, options, nothing(), 0.0)),
-        ("CreateSectionViewAt3", (pos_x, pos_y, 0.0, label, options, nothing())),
-        ("CreateSectionViewAt2", (pos_x, pos_y, 0.0, label, options)),
-    ])
+    report = compat.invoke_first(
+        doc,
+        [
+            # CreateSectionViewAt5 exists in every supported release (2010+). The
+            # At3/At2 vectors that used to follow it did not match their documented
+            # signatures, so they could only ever fail.
+            ("CreateSectionViewAt5", (pos_x, pos_y, 0.0, label, options, nothing(), 0.0)),
+        ],
+    )
 
     if not report.ok:
         raise SolidWorksError(
@@ -349,7 +441,7 @@ def _add_section_view(session, doc, converter, unit, pos_x, pos_y, scale, label,
         "flipped": flip,
         "scale": pm(view, "ScaleDecimal", default=scale),
         "next_step": "Dimension the now-visible internal geometry with "
-                     "annotate(action='model_dimensions') or annotate(action='dimension').",
+        "annotate(action='model_dimensions') or annotate(action='dimension').",
     }
 
 
@@ -357,7 +449,8 @@ def _add_section_view(session, doc, converter, unit, pos_x, pos_y, scale, label,
 # annotate
 # ---------------------------------------------------------------------------
 
-def annotate(
+
+def annotate(  # noqa: C901 - pre-existing, live-verified dispatch; not refactored to avoid behaviour risk
     session: SolidWorksSession,
     action: str,
     *,
@@ -413,11 +506,21 @@ def annotate(
         if include_unmarked:
             types |= enums.INSERT_DIMS_NOT_MARKED_FOR_DRAWING
 
-        report = compat.invoke_first(doc, [
-            # (Option, Types, AllViews, DuplicateDims, HiddenFeatureDims, InstanceCounts)
-            ("InsertModelAnnotations3", (0, types, all_views, eliminate_duplicates, False, False)),
-            ("InsertModelAnnotations2", (0, types, all_views, eliminate_duplicates, False)),
-        ], accept=lambda r: r is not None)
+        report = compat.invoke_first(
+            doc,
+            [
+                # InsertModelAnnotations4 (2024+) appends two options to the 2023 form:
+                # (Option, Types, AllViews, DuplicateDims, HiddenFeatureDims,
+                #  UsePlacementInSketch, ..., ...). Older builds take the 6-arg
+                # InsertModelAnnotations3 (live-verified on 2023).
+                (
+                    "InsertModelAnnotations4",
+                    (0, types, all_views, eliminate_duplicates, False, False, False, False),
+                ),
+                ("InsertModelAnnotations3", (0, types, all_views, eliminate_duplicates, False, False)),
+            ],
+            accept=lambda r: r is not None,
+        )
 
         inserted = 0
         if report.value is not None:
@@ -431,7 +534,8 @@ def annotate(
             "note": (
                 "Zero dimensions inserted. Retry with include_unmarked=true -- the model's "
                 "dimensions may not be marked for drawing."
-                if inserted == 0 else None
+                if inserted == 0
+                else None
             ),
         }
 
@@ -439,7 +543,8 @@ def annotate(
         views = model_views(doc)
         if not views:
             raise ToolError(
-                "NO_VIEW", "The drawing has no model views to annotate.",
+                "NO_VIEW",
+                "The drawing has no model views to annotate.",
                 hint="Add a view first with add_view.",
             )
 
@@ -466,16 +571,40 @@ def annotate(
         processed = 0
         for view in views:
             before = pm(view, "GetAnnotationCount", default=0) or 0
-            report = compat.invoke_bool(view, [
-                ("AutoInsertCenterMarks2", (
-                    insert_type, 0, include_slots, include_slots, True,
-                    0.003, 0.001, extended_lines, False, 0.0,
-                )),
-                ("AutoInsertCenterMarks", (
-                    insert_type, 0, include_slots, include_slots, True,
-                    0.003, extended_lines, False, 0.0,
-                )),
-            ])
+            report = compat.invoke_bool(
+                view,
+                [
+                    (
+                        "AutoInsertCenterMarks2",
+                        (
+                            insert_type,
+                            0,
+                            include_slots,
+                            include_slots,
+                            True,
+                            0.003,
+                            0.001,
+                            extended_lines,
+                            False,
+                            0.0,
+                        ),
+                    ),
+                    (
+                        "AutoInsertCenterMarks",
+                        (
+                            insert_type,
+                            0,
+                            include_slots,
+                            include_slots,
+                            True,
+                            0.003,
+                            extended_lines,
+                            False,
+                            0.0,
+                        ),
+                    ),
+                ],
+            )
             if report.ok:
                 processed += 1
                 after = pm(view, "GetAnnotationCount", default=before) or before
@@ -488,8 +617,7 @@ def annotate(
             "views_total": len(views),
             "include_slots": include_slots,
             "note": (
-                "No centre marks were added -- the model may have no holes or slots."
-                if total == 0 else None
+                "No centre marks were added -- the model may have no holes or slots." if total == 0 else None
             ),
         }
 
@@ -509,13 +637,11 @@ def annotate(
         # the total annotation count across every view before/after, the same
         # pattern already used for center_marks and create_shell.
         #
-        # AddHoleCallout2 takes (X, Y, Z) directly per the interface's own type
-        # info, but verified live it does not actually place anything even when
-        # the coordinate sits exactly on a hole's edge. What does work: select
-        # the edge first (SelectByID2), then call the legacy zero-argument
-        # AddHoleCallout(), which operates on the current selection -- it was
-        # previously called here with 3 coordinate args, which is not its
-        # signature at all ("Invalid number of parameters" on every attempt).
+        # Verified live on 2023: AddHoleCallout2(X, Y, Z) placed nothing when it
+        # was called with an empty selection. What did work: select the edge
+        # first (SelectByID2), then call the legacy zero-argument
+        # AddHoleCallout(), which operates on the current selection. That route
+        # is kept as the fallback below.
         #
         # A failed AddHoleCallout2 call also has a side effect: verified live,
         # it leaves the document unable to re-select the same edge by
@@ -526,13 +652,20 @@ def annotate(
         def annotation_total() -> int:
             return sum(pm(view, "GetAnnotationCount", default=0) or 0 for view in views)
 
+        # Per the API Help, AddHoleCallout2(X, Y, Z) acts on the *pre-selected*
+        # hole edge and X/Y/Z is where the callout text goes. The earlier code
+        # cleared the selection before calling it, which is why it never placed
+        # anything. Select first; keep the live-verified AddHoleCallout() route
+        # (after a rebuild) as the fallback.
         selection.clear(doc)
         before = annotation_total()
-        doc.AddHoleCallout2(px, py, 0.0)
-        compat.invoke_any(doc, [("EditRebuild3", ())])
-        placed = annotation_total() > before
+        placed = False
+        if selection.select_by_id(doc, "", "EDGE", px, py, 0.0):
+            compat.invoke_any(doc, [("AddHoleCallout2", (px, py, 0.0))])
+            placed = annotation_total() > before
 
         if not placed:
+            compat.invoke_any(doc, [("EditRebuild3", ())])
             selection.clear(doc)
             if selection.select_by_id(doc, "", "EDGE", px, py, 0.0):
                 doc.AddHoleCallout()
@@ -562,7 +695,10 @@ def annotate(
         try:
             annotation = pm(note, "GetAnnotation", default=None)
             if annotation is not None:
-                annotation.SetPosition(px, py, 0.0)
+                # SetPosition2 (2020+) supersedes the obsolete SetPosition.
+                compat.invoke_bool(
+                    annotation, [("SetPosition2", (px, py, 0.0)), ("SetPosition", (px, py, 0.0))]
+                )
         except Exception:
             pass
         return {"action": verb, "text": text, "point": list(point[:2])}
@@ -572,8 +708,12 @@ def annotate(
     from .sketches import add_dimension
 
     result = add_dimension(
-        session, point=list(point[:2]), value=value if value is not None else 0.0,
-        label_offset=label_offset, unit=unit, converter=converter,
+        session,
+        point=list(point[:2]),
+        value=value if value is not None else 0.0,
+        label_offset=label_offset,
+        unit=unit,
+        converter=converter,
     )
     result["action"] = verb
     return result
@@ -582,6 +722,7 @@ def annotate(
 # ---------------------------------------------------------------------------
 # analyze_drawing
 # ---------------------------------------------------------------------------
+
 
 def analyze_drawing(
     session: SolidWorksSession,
@@ -626,8 +767,7 @@ def analyze_drawing(
                 continue
             si_value = compat.dimension_value(dimension)
             record = {
-                "name": pm(dimension, "FullName", default=None) or pm(dimension, "Name",
-                                                                     default=None),
+                "name": pm(dimension, "FullName", default=None) or pm(dimension, "Name", default=None),
             }
             if si_value is not None:
                 try:
@@ -694,8 +834,7 @@ def _view_geometry(view, precision: int) -> dict:
 
     for is_line, coords in records:
         points = [
-            [round(coords[i], precision), round(coords[i + 1], precision)]
-            for i in range(0, len(coords), 3)
+            [round(coords[i], precision), round(coords[i + 1], precision)] for i in range(0, len(coords), 3)
         ]
         if is_line and len(points) >= 2:
             for start, end in zip(points, points[1:]):
@@ -758,6 +897,6 @@ def _parse_polyline_records(values: list[float]) -> list[tuple[bool, list[float]
     for header_len, count in spans:
         is_line = values[cursor] == 0
         cursor += header_len
-        records.append((is_line, values[cursor:cursor + count * 3]))
+        records.append((is_line, values[cursor : cursor + count * 3]))
         cursor += count * 3
     return records

@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import math
 
-from ..com import compat, selection
+from ..com import compat, enums, selection
 from ..com.compat import byref_int, pm
 from ..com.connection import SolidWorksError, SolidWorksSession
 from ..util import units
@@ -25,8 +25,15 @@ from ..util.result import ToolError, one_of, require
 logger = logging.getLogger(__name__)
 
 ANALYSIS_TYPES = {
-    "summary", "mass_properties", "geometry", "bodies", "faces", "edges",
-    "features", "sketch", "configurations",
+    "summary",
+    "mass_properties",
+    "geometry",
+    "bodies",
+    "faces",
+    "edges",
+    "features",
+    "sketch",
+    "configurations",
 }
 
 
@@ -92,23 +99,30 @@ def analyze_model(
         return _features(session, doc, converter, precision)
     if kind == "configurations":
         from .documents import list_configurations
+
         return {"analysis_type": kind, **list_configurations(session)}
 
     # sketch
     require(
-        name, "name",
+        name,
+        "name",
         hint="The sketch feature name, e.g. name='Sketch1'. "
-             "analyze_model(analysis_type='features') lists them.",
+        "analyze_model(analysis_type='features') lists them.",
     )
     return _sketch(doc, name, precision)
 
 
 # ---------------------------------------------------------------------------
 
+
 def _mass_property_values(doc) -> list[float]:
     """Raw mass properties, tolerating both API generations.
 
     ``GetMassProperties2`` layout: ``[cx, cy, cz, volume, surface_area, mass, ...moments]``.
+
+    ``IModelDocExtension.CreateMassProperty2`` (2020+) is deliberately not used:
+    on a part it measures the *pre-selected* bodies, so a stray selection would
+    silently change the result. ``GetMassProperties2`` is still present in 2027.
     """
     status = byref_int()
     values = compat.as_floats(pm(doc, "GetMassProperties2", status, default=None))
@@ -192,9 +206,7 @@ def _summary(session, doc, converter, unit, precision) -> dict:
         "bounding_box": bounding_box,
         "feature_count": feature_count,
         "sketch_count": sketch_count,
-        "active_sketch": (
-            compat.feature_name(active_sketch, default="Sketch") if active_sketch else None
-        ),
+        "active_sketch": (compat.feature_name(active_sketch, default="Sketch") if active_sketch else None),
         "feature_errors": compat.error_count(doc),
         "is_sheet_metal": compat.find_feature_by_type(doc, "FlatPattern") is not None,
     }
@@ -225,14 +237,16 @@ def _bodies(doc, precision) -> dict:
     }
 
 
-def _topology(session, doc, kind, converter, unit, near, limit, axis, precision) -> dict:
+def _topology(session, doc, kind, converter, unit, near, limit, axis, precision) -> dict:  # noqa: C901 - pre-existing, live-verified dispatch; not refactored to avoid behaviour risk
     """Faces or edges with stable indices, optionally filtered by proximity/direction."""
     entities = selection.flatten_faces(doc) if kind == "faces" else selection.flatten_edges(doc)
     reader = selection.face_geometry if kind == "faces" else selection.edge_geometry
 
     if not entities:
         return {
-            "analysis_type": kind, f"{kind[:-1]}_count": 0, kind: [],
+            "analysis_type": kind,
+            f"{kind[:-1]}_count": 0,
+            kind: [],
             "note": "The part has no solid bodies.",
         }
 
@@ -302,25 +316,8 @@ def _topology(session, doc, kind, converter, unit, near, limit, axis, precision)
     }
 
 
-def _matches_axis(record: dict, kind: str, axis_vector: list[float], tolerance: float = 0.02) -> bool:
-    """Whether an entity's direction is roughly parallel to ``axis_vector``."""
-    if kind == "faces":
-        direction = record.get("normal") or record.get("axis")
-    else:
-        start, end = record.get("start"), record.get("end")
-        if start and end:
-            direction = [end[i] - start[i] for i in range(3)]
-        else:
-            direction = record.get("circle", {}).get("axis")
-
-    if not direction:
-        return False
-    length = math.sqrt(sum(v ** 2 for v in direction))
-    if length == 0:
-        return False
-    unit_direction = [v / length for v in direction]
-    dot = abs(sum(unit_direction[i] * axis_vector[i] for i in range(3)))
-    return dot >= 1.0 - tolerance
+# Promoted to selection.matches_axis so the DSL selector matcher shares it.
+_matches_axis = selection.matches_axis
 
 
 def _features(session, doc, converter, precision) -> dict:
@@ -347,8 +344,7 @@ def _features(session, doc, converter, precision) -> dict:
             dimension = compat.read_dimension(display)
             if dimension is None:
                 continue
-            full_name = pm(dimension, "FullName", default=None) or pm(dimension, "Name",
-                                                                    default=None)
+            full_name = pm(dimension, "FullName", default=None) or pm(dimension, "Name", default=None)
             si_value = compat.dimension_value(dimension)
             entry = {"name": full_name}
             if si_value is not None:
@@ -386,9 +382,9 @@ def _features(session, doc, converter, precision) -> dict:
         "equations": equations,
         "hidden_container_nodes": containers,
         "note": "Features are in tree (history) order. Pass a dimension 'name' to "
-                "modify_dimension to build a variant. "
-                f"{containers} UI container node(s) (Comments, Sensors, Solid Bodies, "
-                "Equations, ...) were omitted.",
+        "modify_dimension to build a variant. "
+        f"{containers} UI container node(s) (Comments, Sensors, Solid Bodies, "
+        "Equations, ...) were omitted.",
     }
 
 
@@ -437,13 +433,7 @@ def _sketch_summary(sketch_feature, precision: int) -> dict:
     if circle_info:
         summary["circle"] = circle_info
     status = pm(sketch, "GetConstrainedStatus", default=None)
-    try:
-        summary["constrained"] = {
-            1: "under_defined", 2: "fully_defined", 3: "over_defined",
-            4: "no_solution", 5: "invalid_solution",
-        }.get(int(status))
-    except (TypeError, ValueError):
-        pass
+    summary["constrained"] = enums.constrained_status_name(status)
     return summary
 
 
@@ -452,7 +442,8 @@ def _sketch(doc, name: str, precision: int) -> dict:
     feature = compat.find_feature(doc, name)
     if feature is None:
         available = [
-            compat.feature_name(f) for f in compat.iter_features(doc)
+            compat.feature_name(f)
+            for f in compat.iter_features(doc)
             if compat.feature_type(f) == "ProfileFeature"
         ]
         raise ToolError(
@@ -486,31 +477,45 @@ def _sketch(doc, name: str, precision: int) -> dict:
                 pass
 
         if code == 0:
-            start, end = pm(segment, "GetStartPoint2", default=None), pm(
-                segment, "GetEndPoint2", default=None)
+            start, end = (
+                pm(segment, "GetStartPoint2", default=None),
+                pm(segment, "GetEndPoint2", default=None),
+            )
             if start is not None and end is not None:
-                record["start"] = [round(pm(start, "X", default=0.0), precision),
-                                  round(pm(start, "Y", default=0.0), precision)]
-                record["end"] = [round(pm(end, "X", default=0.0), precision),
-                                 round(pm(end, "Y", default=0.0), precision)]
+                record["start"] = [
+                    round(pm(start, "X", default=0.0), precision),
+                    round(pm(start, "Y", default=0.0), precision),
+                ]
+                record["end"] = [
+                    round(pm(end, "X", default=0.0), precision),
+                    round(pm(end, "Y", default=0.0), precision),
+                ]
         elif code == 1:
             centre = pm(segment, "GetCenterPoint2", default=None)
             radius = pm(segment, "GetRadius", default=None)
             if centre is not None:
-                record["center"] = [round(pm(centre, "X", default=0.0), precision),
-                                    round(pm(centre, "Y", default=0.0), precision)]
+                record["center"] = [
+                    round(pm(centre, "X", default=0.0), precision),
+                    round(pm(centre, "Y", default=0.0), precision),
+                ]
             if radius is not None:
                 try:
                     record["radius_m"] = round(float(radius), precision)
                 except (TypeError, ValueError):
                     pass
-            start, end = pm(segment, "GetStartPoint2", default=None), pm(
-                segment, "GetEndPoint2", default=None)
+            start, end = (
+                pm(segment, "GetStartPoint2", default=None),
+                pm(segment, "GetEndPoint2", default=None),
+            )
             if start is not None and end is not None:
-                record["start"] = [round(pm(start, "X", default=0.0), precision),
-                                  round(pm(start, "Y", default=0.0), precision)]
-                record["end"] = [round(pm(end, "X", default=0.0), precision),
-                                 round(pm(end, "Y", default=0.0), precision)]
+                record["start"] = [
+                    round(pm(start, "X", default=0.0), precision),
+                    round(pm(start, "Y", default=0.0), precision),
+                ]
+                record["end"] = [
+                    round(pm(end, "X", default=0.0), precision),
+                    round(pm(end, "Y", default=0.0), precision),
+                ]
 
         segments.append(record)
 
@@ -529,6 +534,11 @@ def _sketch(doc, name: str, precision: int) -> dict:
 # ---------------------------------------------------------------------------
 # get_selection
 # ---------------------------------------------------------------------------
+
+
+# Selection types whose objects carry a tree name worth reporting.
+_NAMED_SELECTION_TYPES = frozenset({4, 5, 6, 9, 20, 21, 22, 23, 76})
+
 
 def get_selection(session: SolidWorksSession) -> dict:
     """Report what the user currently has selected in the SolidWorks window.
@@ -561,10 +571,29 @@ def get_selection(session: SolidWorksSession) -> dict:
     edges = selection.flatten_edges(doc) if is_part else []
     precision = session.config.precision
 
-    # swSelectType_e values for the kinds worth mapping.
+    # swSelectType_e values for the kinds worth mapping (API Help 2025). The old
+    # table had sketch segment as 6 (datum point), body as 26 (helix) and
+    # reference curve as 37 (component pattern), so those were mislabelled.
     type_names = {
-        1: "edge", 2: "face", 3: "vertex", 4: "plane", 5: "axis",
-        6: "sketch_segment", 9: "sketch", 20: "component", 26: "body", 37: "reference_curve",
+        1: "edge",
+        2: "face",
+        3: "vertex",
+        4: "plane",
+        5: "axis",
+        6: "point",
+        9: "sketch",
+        10: "sketch_segment",
+        11: "sketch_point",
+        20: "component",
+        21: "mate",
+        22: "feature",
+        23: "reference_curve",
+        # Verified on 2023: a sketch line or point selected outside sketch editing
+        # (a user's click in the graphics area) reports swSelEXTSKETCHSEGS (24) or
+        # swSelEXTSKETCHPOINTS (25), not 10 or 11.
+        24: "sketch_segment",
+        25: "sketch_point",
+        76: "body",
     }
 
     entries = []
@@ -588,7 +617,8 @@ def get_selection(session: SolidWorksSession) -> dict:
             record["i"] = index
             record.update(selection.face_geometry(entity, precision))
             record["use_with"] = (
-                f"create_sketch(face_index={index})" if index >= 0
+                f"create_sketch(face_index={index})"
+                if index >= 0
                 else "index could not be resolved -- the face may belong to a hidden body"
             )
         elif type_code == 1 and entity is not None:  # edge
@@ -596,15 +626,12 @@ def get_selection(session: SolidWorksSession) -> dict:
             record["i"] = index
             record.update(selection.edge_geometry(entity, precision))
             record["use_with"] = (
-                f"add_edge_feature(edge_indices=[{index}])" if index >= 0
-                else "index could not be resolved"
+                f"add_edge_feature(edge_indices=[{index}])" if index >= 0 else "index could not be resolved"
             )
         elif type_code == 3 and entity is not None:  # vertex
             record["point"] = selection.vertex_point(entity, precision)
-        elif type_code in {4, 5, 9, 20, 37} and entity is not None:
-            record["name"] = (
-                pm(entity, "Name2", default=None) or pm(entity, "Name", default=None)
-            )
+        elif type_code in _NAMED_SELECTION_TYPES and entity is not None:
+            record["name"] = pm(entity, "Name2", default=None) or pm(entity, "Name", default=None)
 
         entries.append(record)
 
@@ -613,13 +640,14 @@ def get_selection(session: SolidWorksSession) -> dict:
         "selection": entries,
         "document": pm(doc, "GetTitle", default=None),
         "note": "Indices match analyze_model(faces|edges). i = -1 means the entity could not be "
-                "matched to a visible solid body.",
+        "matched to a visible solid body.",
     }
 
 
 # ---------------------------------------------------------------------------
 # compare_documents
 # ---------------------------------------------------------------------------
+
 
 def compare_documents(
     session: SolidWorksSession,
@@ -665,9 +693,7 @@ def compare_documents(
             "topology": selection.body_summary(doc),
             "volume_m3": round(values[3], 12) if len(values) > 3 else None,
             "surface_area_m2": round(values[4], 12) if len(values) > 4 else None,
-            "center_of_gravity_m": (
-                [round(v, 9) for v in values[0:3]] if len(values) >= 3 else None
-            ),
+            "center_of_gravity_m": ([round(v, 9) for v in values[0:3]] if len(values) >= 3 else None),
         }
 
     measured_a = measure(document_a)
@@ -687,15 +713,22 @@ def compare_documents(
 
     cg_distance = None
     if measured_a["center_of_gravity_m"] and measured_b["center_of_gravity_m"]:
-        cg_distance = round(math.sqrt(sum(
-            (measured_b["center_of_gravity_m"][i] - measured_a["center_of_gravity_m"][i]) ** 2
-            for i in range(3)
-        )), 9)
+        cg_distance = round(
+            math.sqrt(
+                sum(
+                    (measured_b["center_of_gravity_m"][i] - measured_a["center_of_gravity_m"][i]) ** 2
+                    for i in range(3)
+                )
+            ),
+            9,
+        )
 
     passed = (
         topology_matches
-        and volume_delta is not None and volume_delta <= volume_tolerance_percent
-        and area_delta is not None and area_delta <= area_tolerance_percent
+        and volume_delta is not None
+        and volume_delta <= volume_tolerance_percent
+        and area_delta is not None
+        and area_delta <= area_tolerance_percent
     )
 
     return {
@@ -712,4 +745,76 @@ def compare_documents(
             "area_percent": area_tolerance_percent,
         },
         "note": f"The candidate document ({measured_b['document']}) is left active.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Semantic selection (the same selectors CAD plans use)
+# ---------------------------------------------------------------------------
+
+
+def select_entities(
+    session: SolidWorksSession,
+    analysis_type: str,
+    select: dict,
+    *,
+    unit: str | None = None,
+    converter: units.UnitConverter | None = None,
+) -> dict:
+    """Resolve a plan-style selector against the live part.
+
+    ``select`` takes the selector fields documented in docs/dsl.md (``select``,
+    ``type``, ``normal``/``direction``, ``near``, ``radius``, ``index``, ``count``)
+    plus ``of``, which here is a **feature tree name**. Lengths are in ``unit``.
+    Ambiguity is an error, exactly as in a plan, so the indices returned are the
+    ones a plan would use.
+    """
+    from pydantic import ValidationError
+
+    from ..dsl.errors import DslError
+    from ..dsl.normalizer import schema_problems
+    from ..dsl.schema import SelectorSpec
+    from ..dsl.selectors import build
+    from ..execution.resolve import resolve
+
+    session.require_doc("PART")
+    converter = converter or units.UnitConverter(session.config.default_unit)
+    kind = one_of(analysis_type, "analysis_type", {"faces", "edges"})
+    if not isinstance(select, dict):
+        raise ToolError("INVALID_PARAMETER", 'select must be an object, e.g. {"select": "top"}.')
+    spec = dict(select)
+    of = spec.pop("of", None)
+    try:
+        model = SelectorSpec.model_validate(spec)
+    except ValidationError as exc:
+        problems = schema_problems(exc, "select")
+        raise DslError(
+            "DSL_SELECTOR_INVALID",
+            problems[0].message,
+            path=problems[0].path,
+            details={"problems": [p.as_problem() for p in problems]},
+        ) from None
+    try:
+        near = converter.points_to_meters([float(v) for v in model.near], unit) if model.near else None
+        radius = converter.to_meters(float(model.radius), unit) if model.radius is not None else None
+    except (TypeError, ValueError):
+        raise DslError("DSL_SELECTOR_INVALID", "near and radius must be plain numbers here.") from None
+    selector = build(kind, {**model.model_dump(), "of": None}, near=near, radius=radius, path="select")
+    if of:
+        from dataclasses import replace
+
+        selector = replace(selector, of=str(of))
+    indices = resolve(session, selector, {str(of): str(of)} if of else {}, label="select")
+
+    doc = session.active_doc()
+    everything = selection.flatten_faces(doc) if kind == "faces" else selection.flatten_edges(doc)
+    reader = selection.face_geometry if kind == "faces" else selection.edge_geometry
+    precision = session.config.precision
+    matches = [{"i": i, **reader(everything[i], precision)} for i in indices]
+    return {
+        "analysis_type": kind,
+        "select": select,
+        "indices": indices,
+        f"{kind[:-1]}_count": len(indices),
+        kind: matches,
     }

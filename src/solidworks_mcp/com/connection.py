@@ -36,9 +36,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import pythoncom
-import win32com.client
-
 from . import compat, enums
 from . import constants as swconst
 from .finder import find_solidworks_exe, find_template, installed_versions
@@ -60,6 +57,7 @@ class SolidWorksError(RuntimeError):
 # STA marshalling thread
 # ---------------------------------------------------------------------------
 
+
 class ComThread:
     """A single apartment-threaded worker that owns every COM interaction.
 
@@ -74,17 +72,26 @@ class ComThread:
         self._queue: queue.Queue[tuple | None] = queue.Queue()
         self._default_timeout = default_timeout
         self._ready = threading.Event()
-        self._thread = threading.Thread(
-            target=self._run, name="solidworks-com-sta", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, name="solidworks-com-sta", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=10.0)
 
     def _run(self) -> None:
+        # pywin32 is imported here, on the worker itself, rather than at module
+        # import, so the package imports (and this thread runs as a plain serial
+        # worker) on machines without pywin32 -- which is how the offline test
+        # suite exercises the dispatch path. On Windows the apartment is set up
+        # exactly as before.
         try:
-            pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
-        except Exception:  # already initialised on this thread
-            pythoncom.CoInitialize()
+            import pythoncom
+        except ImportError:
+            pythoncom = None
+            logger.info("pywin32 unavailable: COM worker runs without an apartment (offline mode)")
+        if pythoncom is not None:
+            try:
+                pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+            except Exception:  # already initialised on this thread
+                pythoncom.CoInitialize()
         self._ready.set()
         logger.info("COM STA worker thread started")
         try:
@@ -99,7 +106,8 @@ class ComThread:
                     except BaseException as exc:  # noqa: BLE001 - relayed to caller
                         future.set_exception(exc)
         finally:
-            pythoncom.CoUninitialize()
+            if pythoncom is not None:
+                pythoncom.CoUninitialize()
             logger.info("COM STA worker thread stopped")
 
     def call(self, func: Callable, *args, timeout: float | None = None, **kwargs) -> Any:
@@ -110,6 +118,10 @@ class ComThread:
                 modal SolidWorks dialog; the worker stays alive so later calls
                 can still succeed once the dialog is dismissed.
         """
+        if threading.current_thread() is self._thread:
+            # Already on the STA worker (a tool body calling a helper that also
+            # marshals): queueing would wait on ourselves until the timeout.
+            return func(*args, **kwargs)
         future: concurrent.futures.Future = concurrent.futures.Future()
         self._queue.put((func, args, kwargs, future))
         try:
@@ -120,6 +132,17 @@ class ComThread:
                 "A modal dialog is most likely open in the SolidWorks window -- dismiss it and retry."
             ) from exc
 
+    def submit(self, func: Callable, *args, **kwargs) -> concurrent.futures.Future:
+        """Queue ``func`` on the STA thread without waiting; returns its future.
+
+        For long-running work (final renders) whose caller polls for completion.
+        The work still runs on the one STA thread, so it blocks later calls until
+        it finishes, exactly like :meth:`call` would.
+        """
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        self._queue.put((func, args, kwargs, future))
+        return future
+
     def shutdown(self) -> None:
         self._queue.put(None)
 
@@ -127,6 +150,7 @@ class ComThread:
 # ---------------------------------------------------------------------------
 # The SolidWorks session
 # ---------------------------------------------------------------------------
+
 
 class SolidWorksSession:
     """Owns the ``SldWorks.Application`` handle and the STA thread it lives on.
@@ -229,6 +253,14 @@ class SolidWorksSession:
         common case, and the one that must be preferred so we drive *their*
         session); ``Dispatch`` will create one if the ROT lookup misses.
         """
+        try:
+            import win32com.client
+        except ImportError:
+            # No pywin32 means no COM at all: report "not attached" so ensure()
+            # surfaces NOT_INSTALLED rather than anything resembling success.
+            logger.debug("attach skipped: pywin32 is not installed")
+            return False
+
         strategies = (
             ("GetActiveObject", lambda: win32com.client.GetActiveObject("SldWorks.Application")),
             ("GetObject", lambda: win32com.client.GetObject(Class="SldWorks.Application")),
@@ -277,9 +309,7 @@ class SolidWorksSession:
             # unverified guess could flip an unrelated setting, which is worse than
             # leaving the popup enabled -- a blocked dimension call surfaces as a
             # clear timeout, whereas a silently changed preference does not.
-            toggle, confirmed = swconst.verified(
-                "swInputDimValOnCreate", enums.PREF_INPUT_DIM_VAL_ON_CREATE
-            )
+            toggle, confirmed = swconst.verified("swInputDimValOnCreate", enums.PREF_INPUT_DIM_VAL_ON_CREATE)
             if confirmed:
                 try:
                     app.SetUserPreferenceToggle(toggle, False)
@@ -294,7 +324,9 @@ class SolidWorksSession:
 
             logger.info(
                 "Connected to SolidWorks %s (%s) via %s",
-                self._revision, self._year or "unknown year", label,
+                self._revision,
+                self._year or "unknown year",
+                label,
             )
             return True
 
@@ -507,9 +539,7 @@ class SolidWorksSession:
                         "circular_pattern4": compat.has_member(fm, "FeatureCircularPattern4"),
                         "mirror_feature2": compat.has_member(fm, "InsertMirrorFeature2"),
                         "create_definition": compat.has_member(fm, "CreateDefinition"),
-                        "sheet_metal_edge_flange2": compat.has_member(
-                            fm, "InsertSheetMetalEdgeFlange2"
-                        ),
+                        "sheet_metal_edge_flange2": compat.has_member(fm, "InsertSheetMetalEdgeFlange2"),
                         "sheet_metal_3d_bend": compat.has_member(fm, "InsertSheetMetal3dBend"),
                         "insert_rib": compat.has_member(fm, "InsertRib"),
                         "swept_protrusion4": compat.has_member(fm, "InsertProtrusionSwept4"),

@@ -1,0 +1,23 @@
+# Two components, fixed base plus a floating pin, mated concentric and
+# coincident. Face indices come from analyze_assembly(faces, component=...).
+# Replace the file paths with your own parts.
+version: 1
+document: {type: assembly, mode: new}
+units: mm
+features:
+  - {id: base, op: component, file: "C:/parts/plate.sldprt", fixed: true}
+  - {id: pin, op: component, file: "C:/parts/pin.sldprt", position: [40, 30, 20], fixed: false}
+
+  - id: pin_in_hole
+    op: mate
+    type: concentric
+    entities:
+      - {of: pin, kind: face, index: 0}
+      - {of: base, kind: face, index: 6}
+  - id: pin_seated
+    op: mate
+    type: coincident
+    alignment: anti_aligned
+    entities:
+      - {of: pin, kind: face, index: 1}
+      - {of: base, kind: face, index: 1}

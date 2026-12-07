@@ -1,0 +1,44 @@
+# A mounting plate: base, a through hole, rounded vertical edges, a chamfered
+# top edge, steel, and a colour. Run with:
+#   inspect_cad_plan(plan)                      -- validate, see the call list
+#   execute_cad_plan(plan, dry_run=true)        -- compile without SolidWorks
+#   execute_cad_plan(plan)                      -- build it
+version: 1
+document: {type: part, mode: new}
+units: mm
+parameters:
+  width: 80
+  depth: 60
+  thickness: 8
+  hole_d: 10
+  corner_r: 6
+features:
+  - id: plate_sketch
+    op: sketch
+    plane: front
+    entities:
+      - {type: rectangle, x1: 0, y1: 0, x2: $width, y2: $depth}
+  - {id: plate, op: extrude, profile: plate_sketch, depth: $thickness}
+
+  - id: hole_sketch
+    op: sketch
+    on: {of: plate, select: front}
+    entities:
+      - {type: circle, cx: $width / 2, cy: $depth / 2, radius: $hole_d / 2}
+  - {id: hole, op: cut, profile: hole_sketch, through_all: true}
+
+  # The four short edges parallel to the extrude direction (Z).
+  - id: corners
+    op: fillet
+    radius: $corner_r
+    edges: {of: plate, type: straight, direction: z, count: all}
+
+  - id: top_chamfer
+    op: chamfer
+    distance: 1
+    edges: {of: plate, type: straight, direction: x, near: [40, 60, 8]}
+
+  - {id: steel, op: material, material: "AISI 1020"}
+  - {id: paint, op: appearance, color: "#3a6ea5"}
+verification:
+  expect: {bodies: 1}

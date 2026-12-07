@@ -3,7 +3,7 @@ SolidWorks API enumeration constants.
 
 Inlined as plain ints so nothing here depends on the version-locked
 ``SolidWorks.Interop.swconst`` assembly. Every value below is stable across
-SolidWorks 2018-2026; the few that are version-sensitive are noted.
+SolidWorks 2018-2027; the few that are version-sensitive are noted.
 """
 
 # --- swDocumentTypes_e -------------------------------------------------------
@@ -24,16 +24,18 @@ DOC_TYPE_BY_EXT = {
 # --- swOpenDocOptions_e ------------------------------------------------------
 OPEN_SILENT = 1
 OPEN_READONLY = 2
-OPEN_VIEWONLY = 8
-OPEN_RAPIDDRAFT = 16
-OPEN_LOADMODEL = 32
-OPEN_AUTOMISSING = 32768
+# Values per the 2018 and 2027 API Help (identical). The earlier 8/16/32/32768
+# literals were off by one bit position; none were in use.
+OPEN_VIEWONLY = 4
+OPEN_RAPIDDRAFT = 8
+OPEN_LOADMODEL = 16
+OPEN_AUTOMISSING = 32  # swOpenDocOptions_AutoMissingConfig -- documented obsolete
 
 # --- swSaveAsVersion_e / swSaveAsOptions_e ----------------------------------
 SAVE_AS_CURRENT_VERSION = 0
 SAVE_SILENT = 1
 SAVE_COPY = 2
-SAVE_UPDATE_INACTIVE_VIEWS = 4
+SAVE_UPDATE_INACTIVE_VIEWS = 16  # 4 is swSaveAsOptions_SaveReferenced
 SAVE_AVOID_REBUILD = 8
 
 # --- swCloseSaveOptions ------------------------------------------------------
@@ -43,13 +45,15 @@ ACTIVATE_DONT_REBUILD = 1
 # --- swEndConditions_e -------------------------------------------------------
 END_BLIND = 0
 END_THROUGH_ALL = 1
-END_THROUGH_ALL_BOTH = 2
+END_THROUGH_ALL_BOTH = 9  # 2 is swEndCondThroughNext
 END_UP_TO_VERTEX = 3
 END_UP_TO_SURFACE = 4
 END_OFFSET_FROM_SURFACE = 5
 END_MID_PLANE = 6
 END_UP_TO_BODY = 7
-END_UP_TO_NEXT = 8
+END_UP_TO_NEXT = 11
+# The API Help marks UpToVertex/UpToSurface "do not use" in favour of this one.
+END_UP_TO_SELECTION = 10
 
 # --- swStartConditions_e -----------------------------------------------------
 START_SKETCH_PLANE = 0
@@ -90,24 +94,21 @@ FILLET_TYPE_FULLROUND = 3
 CHAMFER_ANGLE_DISTANCE = 1
 CHAMFER_DISTANCE_DISTANCE = 2
 CHAMFER_VERTEX = 3
-CHAMFER_EQUAL_DISTANCE = 4
+CHAMFER_EQUAL_DISTANCE = 16
 CHAMFER_FLIP_DIRECTION = 1
 
 # --- swRefPlaneReferenceConstraints_e --------------------------------------
 REFPLANE_DISTANCE = 8
-REFPLANE_OPTION_FLIP = 256   # verified against a 2023 type library (not 65536)
-REFPLANE_ANGLE = 4
-REFPLANE_PARALLEL = 16
-REFPLANE_PERPENDICULAR = 32
-REFPLANE_COINCIDENT = 64
-REFPLANE_MIDPLANE = 4096
+REFPLANE_OPTION_FLIP = 256  # verified against a 2023 type library (not 65536)
+REFPLANE_ANGLE = 16
+REFPLANE_PARALLEL = 1
+REFPLANE_PERPENDICULAR = 2
+REFPLANE_COINCIDENT = 4
+REFPLANE_MIDPLANE = 128
 
 # --- swRefPointType_e --------------------------------------------------------
-REFPOINT_ARCCENTER = 1
-REFPOINT_CENTROID = 2
-REFPOINT_INTERSECTION = 4
-REFPOINT_PROJECTION = 8
-REFPOINT_ONSURFACE = 16
+# Only the member this server uses. 4 is swRefPointFaceCenter, not Intersection.
+REFPOINT_INTERSECTION = 6
 
 # --- swFeatureSuppressionAction_e / swInConfigurationOpts_e -----------------
 SUPPRESS_FEATURE = 0
@@ -126,9 +127,9 @@ ROLLBACK_TO_BEFORE_FEATURE = 3
 ROLLBACK_TO_AFTER_FEATURE = 4
 
 # --- swFeatureNameID_e (CreateDefinition ids) --------------------------------
-FEATURE_ID_BASE_FLANGE = 34   # swFmBaseFlange
-FEATURE_ID_EDGE_FLANGE = 37   # swFmEdgeFlange
-FEATURE_ID_SHELL = 8          # swFmShell
+FEATURE_ID_BASE_FLANGE = 34  # swFmBaseFlange
+FEATURE_ID_EDGE_FLANGE = 37  # swFmEdgeFlange
+FEATURE_ID_SHELL = 8  # swFmShell
 
 # --- swFlangePositionTypes_e -------------------------------------------------
 FLANGE_POS_MATERIAL_INSIDE = 1
@@ -160,9 +161,45 @@ BEND_3D_POS_BY_NAME = {
 RELIEF_RECTANGULAR = 1
 RELIEF_TEAR = 2
 RELIEF_OBROUND = 3
+# swInsertEdgeFlangeOptions_e (identical in the 2018 and 2027 API Help). The old
+# fallbacks 2/4 are FlipDir/DoOffset -- wrong whenever swconst.tlb is unreadable.
 EDGE_FLANGE_USE_DEFAULT_RADIUS = 1
-EDGE_FLANGE_USE_RELIEF_RATIO = 2
-EDGE_FLANGE_USE_DEFAULT_RELIEF = 4
+EDGE_FLANGE_FLIP_DIR = 2
+EDGE_FLANGE_DO_OFFSET = 4
+EDGE_FLANGE_REVERSE_OFFSET_DIR = 8
+EDGE_FLANGE_TEAR_CLIP = 16
+EDGE_FLANGE_TRIM_SIDE_BEND = 32
+EDGE_FLANGE_USE_RELIEF_RATIO = 64
+EDGE_FLANGE_USE_DEFAULT_RELIEF = 128
+
+# --- swHemTypes_e / swHemPositionTypes_e (InsertSheetMetalHem2) -------------
+# Values from the 2023 type library, bound in _ENUM_BINDINGS. The API Help page
+# for swHemPositionTypes_e lists Inside=1 / Outside=2, but the type library says
+# 0 / 1, and live on 2023 SP5 raw 0 kept the hem inside the part boundary, raw 1
+# put it outside, and raw 2 created nothing.
+HEM_TYPE_OPEN = 0
+HEM_TYPE_CLOSED = 1
+HEM_TYPE_TEAR_DROP = 2
+HEM_TYPE_ROLLED = 3
+HEM_TYPE_DOUBLE = 4
+HEM_POSITION_INSIDE = 0
+HEM_POSITION_OUTSIDE = 1
+
+HEM_TYPE_BY_NAME = {
+    "open": HEM_TYPE_OPEN,
+    "closed": HEM_TYPE_CLOSED,
+    "tear_drop": HEM_TYPE_TEAR_DROP,
+    "rolled": HEM_TYPE_ROLLED,
+    "double": HEM_TYPE_DOUBLE,
+}
+HEM_POSITION_BY_NAME = {"inside": HEM_POSITION_INSIDE, "outside": HEM_POSITION_OUTSIDE}
+
+# --- swCameraType_e / swCameraPositionType_e ----------------------------------
+# Values read from the 2023 swconst.tlb.
+CAMERA_TYPE_AIMED = 1  # swCameraType_AimedAtTarget
+CAMERA_TYPE_FLOATING = 2  # swCameraType_Floating
+CAMERA_POSITION_CARTESIAN = 1  # swCameraPosition_Cartesian
+CAMERA_POSITION_SPHERICAL = 2  # swCameraPosition_Spherical
 
 # --- swMateType_e ------------------------------------------------------------
 MATE_COINCIDENT = 0
@@ -172,11 +209,53 @@ MATE_PARALLEL = 3
 MATE_TANGENT = 4
 MATE_DISTANCE = 5
 MATE_ANGLE = 6
-MATE_SYMMETRIC = 9
-MATE_CAMFOLLOWER = 11
-MATE_GEAR = 12
-MATE_WIDTH = 14
-MATE_LOCK = 16   # verified: 15 is swMateMAXMATES on a 2023 type library, not LOCK
+# swMateType_e per the 2025 API Help. The previous fallbacks for SYMMETRIC (9),
+# CAMFOLLOWER (11), GEAR (12) and WIDTH (14) were wrong; the type-library sync
+# masked that, but a degraded install would have sent the wrong mate type.
+MATE_UNKNOWN = 7
+MATE_SYMMETRIC = 8
+MATE_CAMFOLLOWER = 9
+MATE_GEAR = 10
+MATE_WIDTH = 11
+MATE_LOCKTOSKETCH = 12
+MATE_RACKPINION = 13
+MATE_MAXMATES = 14
+MATE_PATH = 15
+MATE_LOCK = 16  # verified live on 2023 and in the 2025 API Help (not 15)
+MATE_SCREW = 17
+MATE_LINEARCOUPLER = 18
+MATE_UNIVERSALJOINT = 19
+MATE_COORDINATE = 20
+MATE_SLOT = 21
+MATE_HINGE = 22
+MATE_SLIDER = 23
+MATE_PROFILECENTER = 24
+MATE_MAGNETIC = 25
+
+# swMateWidthOptions_e (IWidthMateFeatureData.ConstraintType), read from the 2023
+# type library.
+MATE_WIDTH_CENTERED = 0
+MATE_WIDTH_FREE = 1
+MATE_WIDTH_DIMENSION = 2
+MATE_WIDTH_PERCENT = 3
+
+# --- swExplodeDirectionIndex_e / swRotationAxisIndex_e (2023 type library) ----
+# AddExplodeStep2 uses both an index and a mark-2 direction entity when both are
+# set; Unknown (-1) leaves the direction to the entity. 0 is the X axis, which
+# overrode the entity on 2023.
+EXPLODE_DIRECTION_UNSET = -1
+EXPLODE_ROTATION_XY_RING = 0
+
+# --- Indexes of the parameterised EntitiesToMate property ----------------------
+# swHingeMateEntityType_e, swCamMateEntityType_e, swRackPinionMateEntityType_e
+# (2023 type library; bound in _ENUM_BINDINGS).
+HINGE_ENTITY_CONCENTRIC = 0
+HINGE_ENTITY_COINCIDENT = 1
+HINGE_ENTITY_ANGLE = 2
+CAM_ENTITY_PATH = 0
+CAM_ENTITY_FOLLOWER = 1
+RACK_ENTITY_RACK = 0
+RACK_ENTITY_PINION = 1
 
 MATE_TYPE_BY_NAME = {
     "coincident": MATE_COINCIDENT,
@@ -192,6 +271,33 @@ MATE_TYPE_BY_NAME = {
 }
 MATE_NAME_BY_TYPE = {v: k for k, v in MATE_TYPE_BY_NAME.items()}
 
+# --- swFeatureError_e (mate codes) and swAddMateError_e, 2025 API Help --------
+# Names only, for reporting; nothing is sent to SolidWorks with these values.
+FEATURE_ERROR_NAMES = {
+    0: "None",
+    38: "MateInvalidEdge",
+    39: "MateInvalidFace",
+    40: "MateFailedCreatingSurface",
+    41: "MateInvalidEntity",
+    42: "MateUnknownTangent",
+    43: "MateDanglingGeometry",
+    44: "MateEntityNotLinear",
+    45: "MateEntityFailed",
+    46: "MateOverdefined",
+    47: "MateIlldefined",
+    48: "MateBroken",
+    49: "FeatureDeprecated",
+}
+ADD_MATE_ERROR_NAMES = {
+    0: "ErrorUnknown",
+    1: "NoError",
+    2: "IncorrectMateType",
+    3: "IncorrectAlignment",
+    4: "IncorrectSelections",
+    5: "OverDefinedAssembly",
+    6: "IncorrectGearRatios",
+}
+
 # --- swMateAlign_e -----------------------------------------------------------
 ALIGN_ALIGNED = 0
 ALIGN_ANTI_ALIGNED = 1
@@ -205,14 +311,16 @@ ALIGN_BY_NAME = {
 
 # --- swAddComponentConfigOptions_e ------------------------------------------
 ADD_COMPONENT_CURRENT_SELECTED_CONFIG = 0
-ADD_COMPONENT_NEW_CONFIG = 1
-ADD_COMPONENT_EXISTING_CONFIG = 2
+# The real member names (values unchanged): ..._NewConfigWithAllReferenceModels
+# and ..._NewConfigWithAsmStructure.
+ADD_COMPONENT_NEW_CONFIG_ALL_REFERENCES = 1
+ADD_COMPONENT_NEW_CONFIG_ASM_STRUCTURE = 2
 
 # --- swDisplayMode_e ---------------------------------------------------------
 DISPLAY_MODE_BY_NAME = {
     "wireframe": 0,
-    "hlv": 1,           # hidden lines visible (greyed)
-    "hlr": 2,           # hidden lines removed
+    "hlv": 1,  # hidden lines visible (greyed)
+    "hlr": 2,  # hidden lines removed
     "shaded": 3,
     "shaded_edges": 7,
 }
@@ -236,7 +344,7 @@ VIEW_NAME_BY_TYPE = {
 # bitmask, not 1 and 2 -- passing 1 selects an unrelated annotation class, which is
 # why a model-dimension insert would report zero dimensions placed.
 INSERT_DIMS_MARKED_FOR_DRAWING = 32768
-INSERT_DIMS_NOT_MARKED_FOR_DRAWING = 65536
+INSERT_DIMS_NOT_MARKED_FOR_DRAWING = 524288  # swInsertDimensionsNotMarkedForDrawing (0x80000)
 
 # --- swCreateSectionViewAtOptions_e -----------------------------------------
 # Verified against a SolidWorks 2023 type library. There is no "auto hatch" member:
@@ -275,6 +383,36 @@ PREF_DEFAULT_TEMPLATE_DRAWING = 10
 EXPORT_PDF_DATA = 1
 EXPORT_DXF_DATA = 2
 
+# --- swConstrainedStatus_e (ISketch.GetConstrainedStatus) ---------------------
+# Verified live on 2023 SP5 and in its type library: a free circle reports 2, the
+# same circle with a Fix relation reports 3. The server previously mapped
+# 1 under / 2 fully / 3 over, one level too high.
+CONSTRAINED_UNKNOWN = 1
+CONSTRAINED_UNDER = 2
+CONSTRAINED_FULLY = 3
+CONSTRAINED_OVER = 4
+CONSTRAINED_NO_SOLUTION = 5
+CONSTRAINED_INVALID_SOLUTION = 6
+CONSTRAINED_AUTOSOLVE_OFF = 7
+
+
+def constrained_status_name(value) -> str | None:
+    """Label for a ``GetConstrainedStatus`` value, using the synced constants."""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return {
+        CONSTRAINED_UNKNOWN: "unknown",
+        CONSTRAINED_UNDER: "under_defined",
+        CONSTRAINED_FULLY: "fully_defined",
+        CONSTRAINED_OVER: "over_defined",
+        CONSTRAINED_NO_SOLUTION: "no_solution",
+        CONSTRAINED_INVALID_SOLUTION: "invalid_solution",
+        CONSTRAINED_AUTOSOLVE_OFF: "autosolve_off",
+    }.get(value)
+
+
 # --- swSketchConstraint ids (SketchAddConstraints tokens) -------------------
 SKETCH_CONSTRAINT_BY_NAME = {
     "horizontal": ("sgHORIZONTAL", 1),
@@ -311,9 +449,20 @@ PLANE_ALIASES = {
 # --- SolidWorks major revision -> marketing year ----------------------------
 # IModelDoc2/ISldWorks.RevisionNumber major component.
 REVISION_TO_YEAR = {
-    22: 2014, 23: 2015, 24: 2016, 25: 2017, 26: 2018, 27: 2019,
-    28: 2020, 29: 2021, 30: 2022, 31: 2023, 32: 2024, 33: 2025,
-    34: 2026, 35: 2027,
+    22: 2014,
+    23: 2015,
+    24: 2016,
+    25: 2017,
+    26: 2018,
+    27: 2019,
+    28: 2020,
+    29: 2021,
+    30: 2022,
+    31: 2023,
+    32: 2024,
+    33: 2025,
+    34: 2026,
+    35: 2027,
 }
 
 
@@ -441,3 +590,17 @@ def rebuild_derived_tables() -> None:
         "bend_sharp": FLANGE_POS_BEND_SHARP,
         "bend_tangent": FLANGE_POS_BEND_TANGENT,
     }
+
+    # Updated in place: the feature-definition adapters hold these dict objects.
+    HEM_TYPE_BY_NAME.clear()
+    HEM_TYPE_BY_NAME.update(
+        {
+            "open": HEM_TYPE_OPEN,
+            "closed": HEM_TYPE_CLOSED,
+            "tear_drop": HEM_TYPE_TEAR_DROP,
+            "rolled": HEM_TYPE_ROLLED,
+            "double": HEM_TYPE_DOUBLE,
+        }
+    )
+    HEM_POSITION_BY_NAME.clear()
+    HEM_POSITION_BY_NAME.update({"inside": HEM_POSITION_INSIDE, "outside": HEM_POSITION_OUTSIDE})

@@ -3,8 +3,8 @@
 
 Every feature call here goes through :func:`~solidworks_mcp.com.compat.invoke_first`
 with a newest-API-first candidate list. That is the mechanism giving one code
-path SolidWorks 2018-2026 coverage: ``FeatureExtrusion3`` on modern builds falls
-back to ``FeatureExtrusion2`` with its 23- and then 20-argument vectors on older
+path SolidWorks 2018-2027 coverage: ``FeatureExtrusion3`` on modern builds falls
+back to the 23-argument ``FeatureExtrusion2`` on older
 ones, and the report says which signature won.
 
 Two selection subtleties are handled centrally, both learned the hard way:
@@ -27,6 +27,7 @@ from ..com.compat import byref_str, nothing, pm
 from ..com.connection import SolidWorksError, SolidWorksSession
 from ..util import units
 from ..util.result import ToolError, one_of, require, require_positive
+from . import definitions
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +35,22 @@ FEATURE_TYPES = {"boss", "cut", "revolve", "sweep", "loft", "thin"}
 EDGE_FEATURE_TYPES = {"fillet", "chamfer"}
 PATTERN_TYPES = {"linear", "circular", "mirror"}
 REFERENCE_TYPES = {"plane", "axis", "point"}
-EDIT_ACTIONS = {"suppress", "unsuppress", "delete", "rename", "rollback_to", "rollback_end"}
+EDIT_ACTIONS = {
+    "suppress",
+    "unsuppress",
+    "delete",
+    "rename",
+    "rollback_to",
+    "rollback_end",
+    "inspect",
+    "modify",
+}
 
 
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
 
 def _exit_sketch_capturing_profile(doc) -> str | None:
     """Exit any active sketch and return its name.
@@ -95,9 +106,12 @@ class _FlatPatternRollback:
         manager = pm(self.doc, "FeatureManager", default=None)
         if manager is None:
             return self
-        report = compat.invoke_bool(manager, [
-            ("EditRollback", (enums.ROLLBACK_TO_BEFORE_FEATURE, compat.feature_name(flat))),
-        ])
+        report = compat.invoke_bool(
+            manager,
+            [
+                ("EditRollback", (enums.ROLLBACK_TO_BEFORE_FEATURE, compat.feature_name(flat))),
+            ],
+        )
         self.rolled = report.ok
         return self
 
@@ -122,6 +136,7 @@ def _commit(session: SolidWorksSession, doc) -> None:
 # ---------------------------------------------------------------------------
 # extrude_feature -- boss / cut / revolve / sweep / loft / thin
 # ---------------------------------------------------------------------------
+
 
 def extrude_feature(
     session: SolidWorksSession,
@@ -194,15 +209,17 @@ def extrude_feature(
     needs_depth = kind in {"boss", "cut", "thin"} and not through_all and up_to_face_index is None
     if needs_depth:
         require_positive(
-            depth, "depth",
+            depth,
+            "depth",
             hint="Pass through_all=true for a through-all instead, or up_to_face_index to "
-                 "terminate on a face.",
+            "terminate on a face.",
         )
     if kind == "thin":
         require_positive(
-            thickness, "thickness",
+            thickness,
+            "thickness",
             hint="feature_type='thin' builds a thin-walled extrusion, so it needs the wall "
-                 "thickness. Use feature_type='boss' for a solid one.",
+            "thickness. Use feature_type='boss' for a solid one.",
         )
 
     depth_m = converter.to_meters(depth, unit) if depth is not None else 0.0
@@ -215,9 +232,11 @@ def extrude_feature(
     profile_name = None
     if kind == "revolve":
         sketch_manager = pm(doc, "SketchManager", default=None)
-        profile_name = compat.feature_name(
-            pm(sketch_manager, "ActiveSketch", default=None), default=None
-        ) if sketch_manager else None
+        profile_name = (
+            compat.feature_name(pm(sketch_manager, "ActiveSketch", default=None), default=None)
+            if sketch_manager
+            else None
+        )
     else:
         profile_name = _exit_sketch_capturing_profile(doc)
 
@@ -229,21 +248,37 @@ def extrude_feature(
         feature, signature = _make_loft(doc, manager, profiles)
     elif kind == "cut":
         feature, signature = _make_cut(
-            doc, manager, profile_name, depth_m, reverse, through_all, mid_plane,
-            up_to_face_index, draft_angle, draft_outward,
+            doc,
+            manager,
+            profile_name,
+            depth_m,
+            reverse,
+            through_all,
+            mid_plane,
+            up_to_face_index,
+            draft_angle,
+            draft_outward,
         )
     else:  # boss or thin
         feature, signature = _make_boss(
-            doc, manager, profile_name, depth_m, reverse, through_all, mid_plane,
-            up_to_face_index, draft_angle, draft_outward, merge_result,
+            doc,
+            manager,
+            profile_name,
+            depth_m,
+            reverse,
+            through_all,
+            mid_plane,
+            up_to_face_index,
+            draft_angle,
+            draft_outward,
+            merge_result,
             converter.to_meters(thickness, unit) if kind == "thin" else None,
         )
 
     if feature is None:
         raise SolidWorksError(
             "FEATURE_FAILED",
-            f"Creating the {kind} feature returned null. "
-            + _failure_hint(kind, profile_name),
+            f"Creating the {kind} feature returned null. " + _failure_hint(kind, profile_name),
             {"attempted_signatures": signature, "profile_sketch": profile_name},
         )
 
@@ -293,13 +328,26 @@ def _select_up_to_face(doc, index: int | None) -> None:
     ok, error = selection.select_faces_by_index(doc, [int(index)], mark=1, append=True)
     if not ok:
         raise ToolError(
-            "FACE_NOT_FOUND", error,
+            "FACE_NOT_FOUND",
+            error,
             hint="Call analyze_model(analysis_type='faces') for valid indices.",
         )
 
 
-def _make_boss(doc, manager, profile, depth_m, reverse, through_all, mid_plane,
-               up_to_face_index, draft_angle, draft_outward, merge, thickness_m):
+def _make_boss(
+    doc,
+    manager,
+    profile,
+    depth_m,
+    reverse,
+    through_all,
+    mid_plane,
+    up_to_face_index,
+    draft_angle,
+    draft_outward,
+    merge,
+    thickness_m,
+):
     end_condition = _end_condition(through_all, mid_plane, up_to_face_index is not None)
     draft_rad = units.deg_to_rad(draft_angle)
     has_draft = abs(draft_rad) > 1e-12
@@ -308,18 +356,51 @@ def _make_boss(doc, manager, profile, depth_m, reverse, through_all, mid_plane,
     _select_up_to_face(doc, up_to_face_index)
 
     if thickness_m:
-        # Thin feature: FeatureExtrusionThin2 keeps the same leading arguments and
-        # appends the wall-thickness group.
-        report = compat.invoke_first(manager, [
-            ("FeatureExtrusionThin2", (
-                True, False, reverse, end_condition, 0, depth_m, 0.0,
-                has_draft, False, draft_outward, False, draft_rad, 0.0,
-                False, False, False, False, merge, True, True,
-                enums.START_SKETCH_PLANE, 0.0, False,
-                thickness_m, 0.0, 0,  # T1, T2, thin-wall type (0 = one direction)
-                0.0, False, False,
-            )),
-        ])
+        # Thin feature. FeatureExtrusionThin2 has 30 arguments (API Help): the
+        # 18 leading FeatureExtrusion arguments up to Merge, then the thin group
+        # (Thk1, Thk2, EndThk, RevThinDir, CapEnds, AddBends, BendRad), then
+        # UseFeatScope, UseAutoSelect, T0, StartOffset, FlipStartOffset. The old
+        # 29-argument vector put the thin group last, so it could never match.
+        report = compat.invoke_first(
+            manager,
+            [
+                (
+                    "FeatureExtrusionThin2",
+                    (
+                        True,  # Sd
+                        False,  # Flip
+                        reverse,  # Dir
+                        end_condition,  # T1
+                        0,  # T2
+                        depth_m,  # D1
+                        0.0,  # D2
+                        has_draft,  # Dchk1
+                        False,  # Dchk2
+                        draft_outward,  # Ddir1
+                        False,  # Ddir2
+                        draft_rad,  # Dang1
+                        0.0,  # Dang2
+                        False,  # OffsetReverse1
+                        False,  # OffsetReverse2
+                        False,  # TranslateSurface1
+                        False,  # TranslateSurface2
+                        merge,  # Merge
+                        thickness_m,  # Thk1
+                        0.0,  # Thk2
+                        0.0,  # EndThk (cap thickness)
+                        0,  # RevThinDir: swThinWallType_e 0 = one direction
+                        0,  # CapEnds
+                        False,  # AddBends
+                        0.0,  # BendRad
+                        True,  # UseFeatScope
+                        True,  # UseAutoSelect
+                        enums.START_SKETCH_PLANE,  # T0
+                        0.0,  # StartOffset
+                        False,  # FlipStartOffset
+                    ),
+                ),
+            ],
+        )
         if report.ok:
             return report.value, report.signature
         raise SolidWorksError(
@@ -328,32 +409,84 @@ def _make_boss(doc, manager, profile, depth_m, reverse, through_all, mid_plane,
             {"attempts": report.diagnostic()},
         )
 
-    report = compat.invoke_first(manager, [
-        # SolidWorks 2014+ -- 23 arguments.
-        ("FeatureExtrusion3", (
-            True, False, reverse, end_condition, 0, depth_m, 0.0,
-            has_draft, False, draft_outward, False, draft_rad, 0.0,
-            False, False, False, False, merge, True, True,
-            enums.START_SKETCH_PLANE, 0.0, False,
-        )),
-        # Older builds -- FeatureExtrusion2 at 23 then 20 arguments.
-        ("FeatureExtrusion2", (
-            True, False, reverse, end_condition, 0, depth_m, depth_m,
-            has_draft, False, draft_outward, False, draft_rad, 0.0,
-            False, False, False, False, merge, True, True,
-            enums.START_SKETCH_PLANE, 0.0, False,
-        )),
-        ("FeatureExtrusion2", (
-            True, False, reverse, end_condition, 0, depth_m, depth_m,
-            has_draft, False, draft_outward, False, draft_rad, 0.0,
-            False, False, False, merge, True, True, True,
-        )),
-    ])
+    report = compat.invoke_first(
+        manager,
+        [
+            # SolidWorks 2014+ -- 23 arguments.
+            (
+                "FeatureExtrusion3",
+                (
+                    True,
+                    False,
+                    reverse,
+                    end_condition,
+                    0,
+                    depth_m,
+                    0.0,
+                    has_draft,
+                    False,
+                    draft_outward,
+                    False,
+                    draft_rad,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    merge,
+                    True,
+                    True,
+                    enums.START_SKETCH_PLANE,
+                    0.0,
+                    False,
+                ),
+            ),
+            # Older builds -- FeatureExtrusion2 (23 arguments; there is no 20-argument form).
+            (
+                "FeatureExtrusion2",
+                (
+                    True,
+                    False,
+                    reverse,
+                    end_condition,
+                    0,
+                    depth_m,
+                    depth_m,
+                    has_draft,
+                    False,
+                    draft_outward,
+                    False,
+                    draft_rad,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    merge,
+                    True,
+                    True,
+                    enums.START_SKETCH_PLANE,
+                    0.0,
+                    False,
+                ),
+            ),
+        ],
+    )
     return report.value, report.signature or report.diagnostic()
 
 
-def _make_cut(doc, manager, profile, depth_m, reverse, through_all, mid_plane,
-              up_to_face_index, draft_angle, draft_outward):
+def _make_cut(
+    doc,
+    manager,
+    profile,
+    depth_m,
+    reverse,
+    through_all,
+    mid_plane,
+    up_to_face_index,
+    draft_angle,
+    draft_outward,
+):
     end_condition = _end_condition(through_all, mid_plane, up_to_face_index is not None)
     draft_rad = units.deg_to_rad(draft_angle)
     has_draft = abs(draft_rad) > 1e-12
@@ -370,27 +503,74 @@ def _make_cut(doc, manager, profile, depth_m, reverse, through_all, mid_plane,
         def attempt(dir_flag):
             _reselect_profile(doc, profile)
             _select_up_to_face(doc, up_to_face_index)
-            return compat.invoke_first(manager, [
-                ("FeatureCut4", (
-                    True, False, dir_flag, end_condition, 0, depth_m, 0.0,
-                    has_draft, False, draft_outward, False, draft_rad, 0.0,
-                    False, False, False, False, normal_cut, True, True,
-                    False, False, False,
-                    enums.START_SKETCH_PLANE, 0.0, False, False,
-                )),
-                ("FeatureCut3", (
-                    True, False, dir_flag, end_condition, 0, depth_m, 0.0,
-                    has_draft, False, draft_outward, False, draft_rad, 0.0,
-                    False, False, False, False, normal_cut, True, True,
-                    False, False, False,
-                    enums.START_SKETCH_PLANE, 0.0, False,
-                )),
-                ("FeatureCut2", (
-                    True, False, dir_flag, end_condition, 0, depth_m, 0.0,
-                    has_draft, False, draft_outward, False, draft_rad, 0.0,
-                    False, False, False, True, True, True,
-                )),
-            ])
+            return compat.invoke_first(
+                manager,
+                [
+                    (
+                        "FeatureCut4",
+                        (
+                            True,
+                            False,
+                            dir_flag,
+                            end_condition,
+                            0,
+                            depth_m,
+                            0.0,
+                            has_draft,
+                            False,
+                            draft_outward,
+                            False,
+                            draft_rad,
+                            0.0,
+                            False,
+                            False,
+                            False,
+                            False,
+                            normal_cut,
+                            True,
+                            True,
+                            False,
+                            False,
+                            False,
+                            enums.START_SKETCH_PLANE,
+                            0.0,
+                            False,
+                            False,
+                        ),
+                    ),
+                    (
+                        "FeatureCut3",
+                        (
+                            True,
+                            False,
+                            dir_flag,
+                            end_condition,
+                            0,
+                            depth_m,
+                            0.0,
+                            has_draft,
+                            False,
+                            draft_outward,
+                            False,
+                            draft_rad,
+                            0.0,
+                            False,
+                            False,
+                            False,
+                            False,
+                            normal_cut,
+                            True,
+                            True,
+                            False,
+                            False,
+                            False,
+                            enums.START_SKETCH_PLANE,
+                            0.0,
+                            False,
+                        ),
+                    ),
+                ],
+            )
 
         report = attempt(direction)
         if not report.ok:
@@ -447,27 +627,52 @@ def _make_revolve(doc, manager, converter, angle, axis, unit):
     profile_name = _exit_sketch_capturing_profile(doc)
     _reselect_profile(doc, profile_name)
 
-    report = compat.invoke_first(manager, [
-        ("FeatureRevolve2", (
-            True, True, False, False, False, False, 0, 0,
-            angle_rad, 0.0, False, False, 0.0, 0.0, 0, 0.0, 0.0, True, True, True,
-        )),
-        ("FeatureRevolve", (angle_rad, True, 0.0, 0, 0)),
-    ])
+    report = compat.invoke_first(
+        manager,
+        [
+            (
+                "FeatureRevolve2",
+                (
+                    True,
+                    True,
+                    False,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    angle_rad,
+                    0.0,
+                    False,
+                    False,
+                    0.0,
+                    0.0,
+                    0,
+                    0.0,
+                    0.0,
+                    True,
+                    True,
+                    True,
+                ),
+            ),
+            # FeatureRevolve2 exists in every supported release; the 5-argument
+            # FeatureRevolve fallback matched no documented signature and was removed.
+        ],
+    )
     return report.value, report.signature or report.diagnostic()
 
 
 def _make_sweep(doc, manager, profile_name, path_sketch):
     require(
-        path_sketch, "path_sketch",
+        path_sketch,
+        "path_sketch",
         hint="Name the sketch containing the sweep path, e.g. path_sketch='Sketch2'.",
     )
     if not profile_name:
         raise ToolError(
             "PROFILE_NOT_FOUND",
             "sweep needs an active profile sketch when it is called.",
-            hint="Create the profile sketch last so it is the active one, and pass the "
-                 "path sketch by name.",
+            hint="Create the profile sketch last so it is the active one, and pass the path sketch by name.",
         )
 
     # A sweep needs BOTH selections: profile at mark 1, path at mark 4.
@@ -477,7 +682,8 @@ def _make_sweep(doc, manager, profile_name, path_sketch):
         raise ToolError("PROFILE_NOT_FOUND", f"Profile sketch '{profile_name}' could not be selected.")
     if not selection.select_by_id(doc, path_sketch, enums.SEL_STRING_SKETCH, append=True, mark=4):
         available = [
-            compat.feature_name(f) for f in compat.iter_features(doc)
+            compat.feature_name(f)
+            for f in compat.iter_features(doc)
             if compat.feature_type(f) == "ProfileFeature"
         ]
         raise ToolError(
@@ -487,16 +693,38 @@ def _make_sweep(doc, manager, profile_name, path_sketch):
             details={"available_sketches": available},
         )
 
-    report = compat.invoke_first(manager, [
-        ("InsertProtrusionSwept4", (
-            False, False, 0, False, False, 0, 0,
-            False, 0.0, 0.0, 0, 0, True, True, True, 0.0, False, False, 0.0, 0,
-        )),
-        ("InsertProtrusionSwept3", (
-            False, False, 0, False, False, 0, 0, False, 0.0, 0.0, 0, 0, True, True, True,
-        )),
-        ("InsertProtrusionSwept2", (False, False, 0, False, False, 0, 0)),
-    ])
+    report = compat.invoke_first(
+        manager,
+        [
+            (
+                "InsertProtrusionSwept4",
+                (
+                    False,
+                    False,
+                    0,
+                    False,
+                    False,
+                    0,
+                    0,
+                    False,
+                    0.0,
+                    0.0,
+                    0,
+                    0,
+                    True,
+                    True,
+                    True,
+                    0.0,
+                    False,
+                    False,
+                    0.0,
+                    0,
+                ),
+            ),
+            # InsertProtrusionSwept4 is 2018+, so it covers the whole supported range.
+            # The Swept3/Swept2 fallbacks matched no documented signature.
+        ],
+    )
     return report.value, report.signature or report.diagnostic()
 
 
@@ -517,21 +745,43 @@ def _make_loft(doc, manager, profiles):
                 f"Profile sketch '{name}' (profiles[{index}]) not found.",
             )
 
-    report = compat.invoke_first(manager, [
-        ("InsertProtrusionBlend2", (
-            False, False, False, 0.1, 0, 0, 0.0, 0.0, False, False,
-            False, 0.0, 0.0, 0, True, True, True, 0,
-        )),
-        ("InsertProtrusionBlend", (
-            False, False, False, 0.1, 0, 0, 0.0, 0.0, False, False, False,
-        )),
-    ])
+    report = compat.invoke_first(
+        manager,
+        [
+            (
+                "InsertProtrusionBlend2",
+                (
+                    False,
+                    False,
+                    False,
+                    0.1,
+                    0,
+                    0,
+                    0.0,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    0.0,
+                    0.0,
+                    0,
+                    True,
+                    True,
+                    True,
+                    0,
+                ),
+            ),
+            # InsertProtrusionBlend (17 documented arguments) was called with 11, so
+            # it could never succeed; Blend2 covers every supported release.
+        ],
+    )
     return report.value, report.signature or report.diagnostic()
 
 
 # ---------------------------------------------------------------------------
 # add_edge_feature -- fillet / chamfer
 # ---------------------------------------------------------------------------
+
 
 def add_edge_feature(
     session: SolidWorksSession,
@@ -591,7 +841,8 @@ def add_edge_feature(
         ok, error = selection.select_edges_by_index(doc, [int(i) for i in edge_indices])
         if not ok:
             raise ToolError(
-                "EDGE_NOT_FOUND", error,
+                "EDGE_NOT_FOUND",
+                error,
                 hint="Call analyze_model(analysis_type='edges') for valid indices.",
             )
         picked = f"{len(edge_indices)} edge(s) by index"
@@ -603,18 +854,14 @@ def add_edge_feature(
     elif edge_points:
         for index, point in enumerate(edge_points):
             if len(point) < 3:
-                raise ToolError(
-                    "INVALID_PARAMETER", f"edge_points[{index}] needs x, y and z."
-                )
+                raise ToolError("INVALID_PARAMETER", f"edge_points[{index}] needs x, y and z.")
             x, y, z = converter.points_to_meters(point[:3], unit)
-            if not selection.select_by_id(
-                doc, "", enums.SEL_STRING_EDGE, x, y, z, append=index > 0
-            ):
+            if not selection.select_by_id(doc, "", enums.SEL_STRING_EDGE, x, y, z, append=index > 0):
                 raise ToolError(
                     "EDGE_NOT_FOUND",
                     f"No edge found at or near edge_points[{index}] = {list(point)}.",
                     hint="Prefer edge_indices from analyze_model(edges) -- coordinate picks "
-                         "cannot disambiguate crowded or concave edges.",
+                    "cannot disambiguate crowded or concave edges.",
                 )
         picked = f"{len(edge_points)} edge(s) by coordinate"
     else:
@@ -628,35 +875,83 @@ def add_edge_feature(
         # UniformRadius is not optional: with Propagate alone, R1 is left
         # unapplied and FeatureFillet3 returns null on recent builds.
         options = enums.FILLET_UNIFORM_RADIUS | (enums.FILLET_PROPAGATE if propagate else 0)
-        report = compat.invoke_first(manager, [
-            ("FeatureFillet3", (
-                options, size_m, 0.0, 0.0, enums.FILLET_TYPE_SIMPLE, 0, 0,
-                nothing(), nothing(), nothing(), nothing(), nothing(), nothing(), nothing(),
-            )),
-            ("FeatureFillet2", (
-                options, size_m, 0.0, 0.0, enums.FILLET_TYPE_SIMPLE, 0, 0,
-                nothing(), nothing(), nothing(), nothing(),
-            )),
-            ("SimpleFillet2", (0, size_m)),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                (
+                    "FeatureFillet3",
+                    (
+                        options,
+                        size_m,
+                        0.0,
+                        0.0,
+                        enums.FILLET_TYPE_SIMPLE,
+                        0,
+                        0,
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                    ),
+                ),
+                # FeatureFillet2(Options, R1, Rho, Ftyp, OverflowType, ConicRhoType,
+                # Radii, RhoArr, SetBackDistances, PointRadiusArray, PointRhoArray):
+                # 11 args with no R2 slot. The old vector had an extra double, which
+                # shifted Ftyp into OverflowType.
+                (
+                    "FeatureFillet2",
+                    (
+                        options,
+                        size_m,
+                        0.0,
+                        enums.FILLET_TYPE_SIMPLE,
+                        0,
+                        0,
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                        nothing(),
+                    ),
+                ),
+                ("SimpleFillet2", (0, size_m)),
+            ],
+        )
         detail = {"radius": converter.describe(size_m, unit), "propagate": propagate}
     else:
-        chamfer_mode = one_of(chamfer_type, "chamfer_type",
-                              {"distance_angle", "distance_distance", "equal_distance"})
+        chamfer_mode = one_of(
+            chamfer_type, "chamfer_type", {"distance_angle", "distance_distance", "equal_distance"}
+        )
         options = enums.CHAMFER_FLIP_DIRECTION if flip else 0
 
         if chamfer_mode == "distance_distance":
             second = require_positive(
-                distance2, "distance2",
+                distance2,
+                "distance2",
                 hint="chamfer_type='distance_distance' needs the second-face setback.",
             )
             second_m = converter.to_meters(second, unit)
-            report = compat.invoke_first(manager, [
-                ("InsertFeatureChamfer", (
-                    options, enums.CHAMFER_DISTANCE_DISTANCE, size_m, 0.0, second_m,
-                    0.0, 0.0, 0.0,
-                )),
-            ])
+            report = compat.invoke_first(
+                manager,
+                [
+                    (
+                        "InsertFeatureChamfer",
+                        (
+                            options,
+                            enums.CHAMFER_DISTANCE_DISTANCE,
+                            size_m,
+                            0.0,
+                            second_m,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ),
+                    ),
+                ],
+            )
             detail = {
                 "distance1": converter.describe(size_m, unit),
                 "distance2": converter.describe(second_m, unit),
@@ -664,20 +959,48 @@ def add_edge_feature(
                 "flip": flip,
             }
         elif chamfer_mode == "equal_distance":
-            report = compat.invoke_first(manager, [
-                ("InsertFeatureChamfer", (
-                    options, enums.CHAMFER_EQUAL_DISTANCE, size_m, 0.0, size_m, 0.0, 0.0, 0.0,
-                )),
-            ])
+            # Verified on 2023: swChamferEqualDistance (16) creates a Chamfer feature
+            # that removes nothing (its definition reads type 0). Distance-distance
+            # with both setbacks equal is the same geometry and works.
+            report = compat.invoke_first(
+                manager,
+                [
+                    (
+                        "InsertFeatureChamfer",
+                        (
+                            options,
+                            enums.CHAMFER_DISTANCE_DISTANCE,
+                            size_m,
+                            0.0,
+                            size_m,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ),
+                    ),
+                ],
+            )
             detail = {"distance": converter.describe(size_m, unit), "chamfer_type": chamfer_mode}
         else:
             angle_rad = units.deg_to_rad(angle)
-            report = compat.invoke_first(manager, [
-                ("InsertFeatureChamfer", (
-                    options, enums.CHAMFER_ANGLE_DISTANCE, size_m, angle_rad,
-                    0.0, 0.0, 0.0, 0.0,
-                )),
-            ])
+            report = compat.invoke_first(
+                manager,
+                [
+                    (
+                        "InsertFeatureChamfer",
+                        (
+                            options,
+                            enums.CHAMFER_ANGLE_DISTANCE,
+                            size_m,
+                            angle_rad,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ),
+                    ),
+                ],
+            )
             detail = {
                 "distance": converter.describe(size_m, unit),
                 "angle_degrees": angle,
@@ -708,6 +1031,7 @@ def add_edge_feature(
 # ---------------------------------------------------------------------------
 # create_rib
 # ---------------------------------------------------------------------------
+
 
 def create_rib(
     session: SolidWorksSession,
@@ -765,13 +1089,26 @@ def create_rib(
 
     def attempt(material_flip: bool) -> str | None:
         _reselect_profile(doc, profile_name)
-        compat.invoke_any(manager, [
-            ("InsertRib", (
-                two_sided, reverse_thickness, thickness_m, 0,
-                material_flip, has_draft, bool(draft_angle > 0), draft_rad,
-                normal_to_sketch, False,
-            )),
-        ])
+        compat.invoke_any(
+            manager,
+            [
+                (
+                    "InsertRib",
+                    (
+                        two_sided,
+                        reverse_thickness,
+                        thickness_m,
+                        0,
+                        material_flip,
+                        has_draft,
+                        bool(draft_angle > 0),
+                        draft_rad,
+                        normal_to_sketch,
+                        False,
+                    ),
+                ),
+            ],
+        )
         compat.invoke_any(doc, [("EditRebuild3", ())])
         return compat.last_feature_name(doc)
 
@@ -804,6 +1141,7 @@ def create_rib(
 # ---------------------------------------------------------------------------
 # create_shell -- neither reference project had this
 # ---------------------------------------------------------------------------
+
 
 def create_shell(
     session: SolidWorksSession,
@@ -875,6 +1213,7 @@ def create_shell(
 # create_hole -- neither reference project had this
 # ---------------------------------------------------------------------------
 
+
 def create_hole(
     session: SolidWorksSession,
     face_index: int,
@@ -915,9 +1254,7 @@ def create_hole(
     converter = converter or units.UnitConverter(session.config.default_unit)
     require_positive(diameter, "diameter")
     if not through_all:
-        require_positive(
-            depth, "depth", hint="Pass through_all=true for a through hole instead."
-        )
+        require_positive(depth, "depth", hint="Pass through_all=true for a through hole instead.")
     if len(position) < 3:
         raise ToolError("INVALID_PARAMETER", "position needs x, y and z.")
 
@@ -935,7 +1272,7 @@ def create_hole(
             "FACE_NOT_FOUND",
             f"No face found at or near {list(position[:3])}.",
             hint="position must lie exactly on the target face. Call "
-                 "analyze_model(analysis_type='faces') for a point known to be on it.",
+            "analyze_model(analysis_type='faces') for a point known to be on it.",
         )
 
     # Confirm the click landed on the face the caller intended -- a position that
@@ -951,7 +1288,7 @@ def create_hole(
             f"position {list(position[:3])} resolved to face index {picked_index}, "
             f"not the requested face_index {face_index}.",
             hint="Use the point reported by analyze_model(analysis_type='faces') for the "
-                 "face you actually meant, or pass its real face_index.",
+            "face you actually meant, or pass its real face_index.",
             details={"resolved_face_index": picked_index, "requested_face_index": face_index},
         )
 
@@ -961,22 +1298,66 @@ def create_hole(
     # Dia, Sd, Flip, Dir, T1, T2, D1, D2, Dchk1, Dchk2, Ddir1, Ddir2, Dang1, Dang2,
     # OffsetReverse1/2, TranslateSurface1/2, UseFeatScope, UseAutoSelect,
     # AssemblyFeatureScope, AutoSelectComponents, PropagateFeatureToParts.
-    report = compat.invoke_first(manager, [
-        ("SimpleHole2", (
-            diameter_m, True, False, False, end_condition, 0, depth_m, 0.0,
-            False, False, False, False, 0.0, 0.0,
-            False, False, False, False,
-            True, True, False, False, False,
-        )),
-        # SimpleHole (pre-2014): same leading shape, minus the trailing 3
-        # assembly-scope arguments.
-        ("SimpleHole", (
-            diameter_m, True, False, False, end_condition, 0, depth_m, 0.0,
-            False, False, False, False, 0.0, 0.0,
-            False, False, False, False,
-            True, True,
-        )),
-    ])
+    report = compat.invoke_first(
+        manager,
+        [
+            (
+                "SimpleHole2",
+                (
+                    diameter_m,
+                    True,
+                    False,
+                    False,
+                    end_condition,
+                    0,
+                    depth_m,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    0.0,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    True,
+                    True,
+                    False,
+                    False,
+                    False,
+                ),
+            ),
+            # SimpleHole (pre-2014): same leading shape, minus the trailing 3
+            # assembly-scope arguments.
+            (
+                "SimpleHole",
+                (
+                    diameter_m,
+                    True,
+                    False,
+                    False,
+                    end_condition,
+                    0,
+                    depth_m,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    0.0,
+                    0.0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    True,
+                    True,
+                ),
+            ),
+        ],
+    )
 
     if not report.ok:
         raise SolidWorksError(
@@ -986,6 +1367,7 @@ def create_hole(
             {"attempts": report.diagnostic()},
         )
 
+    placed = _place_hole_exactly(doc, report.value, (x, y, z))
     _commit(session, doc)
     return {
         "feature": compat.feature_name(report.value),
@@ -993,13 +1375,144 @@ def create_hole(
         "depth": None if through_all else converter.describe(depth_m, unit),
         "through_all": through_all,
         "face_index": face_index,
+        "centre": (
+            {
+                "meters": [round(v, 12) for v in placed["at"]],
+                "value": [round(converter.from_meters(v, unit), 9) for v in placed["at"]],
+            }
+            if placed["at"]
+            else None
+        ),
+        "position_corrected": placed["corrected"],
         "body": selection.body_summary(doc),
     }
+
+
+def _place_hole_exactly(doc, feature, target: tuple[float, float, float]) -> dict:
+    """Move a simple hole's placement point onto ``target`` (model metres).
+
+    Verified on 2023: ``SelectByID2`` snaps the pick point to the screen, so a hole
+    asked for at (30, 20) mm landed at (29.933, 20.053) mm, an error that depends
+    on the zoom. The hole's location is the one point in its sketch, so that point
+    is set exactly with ``ISketchPoint.SetCoords``. Any failure leaves the hole where
+    the pick put it and reports that position.
+    """
+    from .sketches import read_sketch_plane
+
+    placed = {"at": None, "corrected": False}
+    try:
+        profile = pm(feature, "GetFirstSubFeature", default=None)
+        sketch = pm(profile, "GetSpecificFeature2", default=None) if profile is not None else None
+        frame = read_sketch_plane(sketch, precision=12) if sketch is not None else None
+        points = compat.as_list(pm(sketch, "GetSketchPoints2", default=None)) if frame else []
+        if len(points) != 1:
+            return placed
+        o, xa, ya = frame["origin"], frame["x_axis"], frame["y_axis"]
+        to_model = lambda u, v: [o[k] + u * xa[k] + v * ya[k] for k in range(3)]  # noqa: E731
+        current = (float(pm(points[0], "X")), float(pm(points[0], "Y")))
+        placed["at"] = to_model(*current)
+        offset = [target[k] - o[k] for k in range(3)]
+        wanted = (
+            sum(offset[k] * xa[k] for k in range(3)),
+            sum(offset[k] * ya[k] for k in range(3)),
+        )
+        if max(abs(wanted[0] - current[0]), abs(wanted[1] - current[1])) <= 1e-9:
+            return placed
+        selection.clear(doc)
+        if not pm(profile, "Select2", False, 0, default=False):
+            return placed
+        # SetCoords returns False unless the sketch is open, and EditSketch turns
+        # the view normal to the sketch (2023), which moves every later coordinate
+        # pick. The view is put back afterwards.
+        view = _save_view(doc)
+        pm(doc, "EditSketch", default=None)
+        try:
+            points = compat.as_list(pm(sketch, "GetSketchPoints2", default=None))
+            moved = compat.invoke_first(points[0], [("SetCoords", (wanted[0], wanted[1], 0.0))])
+        finally:
+            pm(pm(doc, "SketchManager", default=None), "InsertSketch", True, default=None)
+            selection.clear(doc)
+            _restore_view(view)
+        if moved.ok:
+            compat.invoke_any(doc, [("EditRebuild3", ()), ("EditRebuild", ())])
+            placed.update(at=to_model(*wanted), corrected=True)
+    except Exception as exc:  # the hole exists; report where it is rather than fail
+        logger.warning("Could not move the hole onto the requested point: %s", exc)
+    return placed
+
+
+def _save_view(doc):
+    """The active view's orientation, scale and pan, or ``None``."""
+    view = pm(doc, "ActiveView", default=None)
+    if view is None:
+        return None
+    try:
+        return view, [(name, getattr(view, name)) for name in ("Orientation3", "Scale2", "Translation3")]
+    except Exception:
+        return None
+
+
+def _restore_view(saved) -> None:
+    if not saved:
+        return
+    view, values = saved
+    for name, value in values:
+        try:
+            setattr(view, name, value)
+        except Exception as exc:
+            logger.debug("Could not restore %s: %s", name, exc)
 
 
 # ---------------------------------------------------------------------------
 # add_reference_geometry
 # ---------------------------------------------------------------------------
+
+
+def _edges_meeting_at(doc, point: tuple[float, float, float], tolerance: float = 1e-6) -> list:
+    """Edges with an end vertex at ``point`` (metres), for an intersection point."""
+    found = []
+    for edge in selection.flatten_edges(doc):
+        for getter in ("GetStartVertex", "GetEndVertex"):
+            location = selection.vertex_point(pm(edge, getter, default=None), precision=9)
+            if location and all(abs(location[k] - point[k]) <= tolerance for k in range(3)):
+                found.append(edge)
+                break
+    return found
+
+
+def _insert_reference_point(doc, manager, point: list, location: tuple[float, float, float]):
+    """Create a reference point at an existing vertex (``location`` in metres)."""
+    x, y, z = location
+    # Verified on 2023: InsertReferencePoint(swRefPointIntersection) with only the
+    # vertex selected returns an empty array and creates nothing (any type). The
+    # intersection point needs two edges that meet at the vertex.
+    vertex_edges = _edges_meeting_at(doc, location)
+    selection.clear(doc)
+    if len(vertex_edges) >= 2:
+        selected = selection.select_entity(vertex_edges[0], doc=doc) and selection.select_entity(
+            vertex_edges[1], append=True, doc=doc
+        )
+    else:
+        selected = selection.select_by_id(doc, "", enums.SEL_STRING_VERTEX, x, y, z)
+    if not selected:
+        raise ToolError(
+            "VERTEX_NOT_FOUND",
+            f"No vertex found at {list(point)}.",
+            hint="The coordinates must match an existing vertex. "
+            "analyze_model(analysis_type='edges') reports edge endpoints.",
+        )
+    report = compat.invoke_first(
+        manager,
+        [
+            ("InsertReferencePoint", (enums.REFPOINT_INTERSECTION, 0, 0.0, 1)),
+        ],
+        # It returns an array of features; an empty one means nothing was made.
+        accept=lambda result: bool(compat.as_list(result)),
+    )
+    if report.ok:
+        report.value = compat.as_list(report.value)[0]
+    return report
+
 
 def add_reference_geometry(
     session: SolidWorksSession,
@@ -1048,7 +1561,8 @@ def add_reference_geometry(
 
     if kind == "plane":
         require(
-            base_plane, "base_plane",
+            base_plane,
+            "base_plane",
             hint="Name the plane to offset from, e.g. base_plane='Front Plane'.",
         )
         if not selection.select_plane(doc, base_plane):
@@ -1061,9 +1575,12 @@ def add_reference_geometry(
         constraint = enums.REFPLANE_DISTANCE
         if offset_m < 0:
             constraint |= enums.REFPLANE_OPTION_FLIP
-        report = compat.invoke_first(manager, [
-            ("InsertRefPlane", (constraint, abs(offset_m), 0, 0, 0, 0)),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                ("InsertRefPlane", (constraint, abs(offset_m), 0, 0, 0, 0)),
+            ],
+        )
         detail = {"base_plane": base_plane, "offset": converter.describe(offset_m, unit)}
 
     elif kind == "axis":
@@ -1096,16 +1613,7 @@ def add_reference_geometry(
         if not point or len(point) < 3:
             raise ToolError("INVALID_PARAMETER", "point needs [x, y, z] of an existing vertex.")
         x, y, z = converter.points_to_meters(point[:3], unit)
-        if not selection.select_by_id(doc, "", enums.SEL_STRING_VERTEX, x, y, z):
-            raise ToolError(
-                "VERTEX_NOT_FOUND",
-                f"No vertex found at {list(point)}.",
-                hint="The coordinates must match an existing vertex. "
-                     "analyze_model(analysis_type='edges') reports edge endpoints.",
-            )
-        report = compat.invoke_first(manager, [
-            ("InsertReferencePoint", (enums.REFPOINT_INTERSECTION, 0, 0.0, 1)),
-        ])
+        report = _insert_reference_point(doc, manager, point, (x, y, z))
         detail = {"point": point}
 
     if not report.ok or report.value is None:
@@ -1136,6 +1644,7 @@ def add_reference_geometry(
 # ---------------------------------------------------------------------------
 # create_pattern
 # ---------------------------------------------------------------------------
+
 
 def create_pattern(
     session: SolidWorksSession,
@@ -1189,8 +1698,7 @@ def create_pattern(
         raise ToolError(
             "MISSING_PARAMETER",
             "features is required -- the feature name(s) to pattern.",
-            hint='e.g. features=["Boss-Extrude1"]. analyze_model(analysis_type=\'features\') '
-                 'lists the tree.',
+            hint="e.g. features=[\"Boss-Extrude1\"]. analyze_model(analysis_type='features') lists the tree.",
         )
 
     _exit_sketch_capturing_profile(doc)
@@ -1211,32 +1719,67 @@ def create_pattern(
             )
 
         # Direction comes from a default plane's normal: X->Right, Y->Top, Z->Front.
-        direction_plane = {"Y": "Top Plane", "Z": "Front Plane"}.get(
-            str(direction).upper(), "Right Plane"
-        )
+        direction_plane = {"Y": "Top Plane", "Z": "Front Plane"}.get(str(direction).upper(), "Right Plane")
         if not selection.select_plane(doc, direction_plane, append=True, mark=1):
             raise ToolError(
                 "DIRECTION_NOT_FOUND",
                 f"Could not resolve the direction plane '{direction_plane}'.",
             )
+        # Verified on 2023: with count2 > 1 and no Direction 2 reference (mark 2),
+        # both FeatureLinearPattern3 and 2 return null. Direction 2 is the next
+        # in-plane axis: X -> Y, Y -> X, Z -> X.
+        if int(count2) > 1:
+            direction2_plane = "Top Plane" if direction_plane == "Right Plane" else "Right Plane"
+            if not selection.select_plane(doc, direction2_plane, append=True, mark=2):
+                raise ToolError(
+                    "DIRECTION_NOT_FOUND",
+                    f"Could not resolve the second direction plane '{direction2_plane}'.",
+                )
+        # A negative spacing means the other way along that direction.
+        flip2 = spacing2_m < 0
+        if spacing_m < 0:
+            flip = not flip
+        spacing_m, spacing2_m = abs(spacing_m), abs(spacing2_m)
 
         # DName1/DName2 are BSTR dimension names, not IDispatch. Passing a typed
         # null dispatch there raises "Type mismatch" on every signature -- an empty
         # string is how you say "no driving dimension".
-        report = compat.invoke_first(manager, [
-            ("FeatureLinearPattern4", (
-                int(count), spacing_m, int(count2), spacing2_m, flip, False,
-                "", "", geometry_pattern, False, False, False, False,
-            )),
-            ("FeatureLinearPattern3", (
-                int(count), spacing_m, int(count2), spacing2_m, flip, False,
-                "", "", geometry_pattern, False,
-            )),
-            ("FeatureLinearPattern2", (
-                int(count), spacing_m, int(count2), spacing2_m, flip, False,
-                "", "", geometry_pattern,
-            )),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                # FeatureLinearPattern4 needs 20 arguments (13 were passed, so it always
+                # failed); FeatureLinearPattern3 is documented and covers every release.
+                (
+                    "FeatureLinearPattern3",
+                    (
+                        int(count),
+                        spacing_m,
+                        int(count2),
+                        spacing2_m,
+                        flip,
+                        flip2,
+                        "",
+                        "",
+                        geometry_pattern,
+                        False,
+                    ),
+                ),
+                (
+                    "FeatureLinearPattern2",
+                    (
+                        int(count),
+                        spacing_m,
+                        int(count2),
+                        spacing2_m,
+                        flip,
+                        flip2,
+                        "",
+                        "",
+                        geometry_pattern,
+                    ),
+                ),
+            ],
+        )
         detail = {
             "seed": seed,
             "count": count,
@@ -1248,21 +1791,21 @@ def create_pattern(
     elif kind == "circular":
         seed = str(features[0])
         require(
-            axis, "axis",
+            axis,
+            "axis",
             hint="Create a reference axis first with "
-                 "add_reference_geometry(geometry_type='axis'), then pass its name.",
+            "add_reference_geometry(geometry_type='axis'), then pass its name.",
         )
         selection.clear(doc)
         if not selection.select_feature_by_name(doc, seed, mark=4):
             raise ToolError(
-                "FEATURE_NOT_FOUND", f"Seed feature '{seed}' not found.",
+                "FEATURE_NOT_FOUND",
+                f"Seed feature '{seed}' not found.",
                 details={"available": compat.feature_names(doc)},
             )
-        selected_axis = (
-            selection.select_by_id(doc, axis, enums.SEL_STRING_AXIS, append=True, mark=1)
-            or selection.select_by_id(
-                doc, axis, enums.SEL_STRING_REFERENCE_CURVE, append=True, mark=1)
-        )
+        selected_axis = selection.select_by_id(
+            doc, axis, enums.SEL_STRING_AXIS, append=True, mark=1
+        ) or selection.select_by_id(doc, axis, enums.SEL_STRING_REFERENCE_CURVE, append=True, mark=1)
         if not selected_axis:
             raise ToolError(
                 "AXIS_NOT_FOUND",
@@ -1272,17 +1815,36 @@ def create_pattern(
 
         angle_rad = units.deg_to_rad(angle)
         # DName is a BSTR dimension name -- see the linear branch.
-        report = compat.invoke_first(manager, [
-            ("FeatureCircularPattern5", (
-                int(count), angle_rad, False, "", False, equal_spacing, False, False,
-            )),
-            ("FeatureCircularPattern4", (
-                int(count), angle_rad, False, "", False, equal_spacing, False,
-            )),
-            ("FeatureCircularPattern3", (
-                int(count), angle_rad, False, "", False, equal_spacing,
-            )),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                # FeatureCircularPattern5 needs 14 arguments (8 were passed, so it always
+                # failed); FeatureCircularPattern4 is documented and covers every release.
+                (
+                    "FeatureCircularPattern4",
+                    (
+                        int(count),
+                        angle_rad,
+                        False,
+                        "",
+                        False,
+                        equal_spacing,
+                        False,
+                    ),
+                ),
+                (
+                    "FeatureCircularPattern3",
+                    (
+                        int(count),
+                        angle_rad,
+                        False,
+                        "",
+                        False,
+                        equal_spacing,
+                    ),
+                ),
+            ],
+        )
         detail = {
             "seed": seed,
             "count": count,
@@ -1309,10 +1871,13 @@ def create_pattern(
                     f"Mirror plane '{plane}' not found.",
                     hint="Use a default plane name or a plane created by add_reference_geometry.",
                 )
-            report = compat.invoke_first(manager, [
-                ("InsertMirrorFeature2", (False, geometry_pattern, False, False, 0)),
-                ("InsertMirrorFeature", (False, geometry_pattern, False, False)),
-            ])
+            report = compat.invoke_first(
+                manager,
+                [
+                    ("InsertMirrorFeature2", (False, geometry_pattern, False, False, 0)),
+                    ("InsertMirrorFeature", (False, geometry_pattern, False, False)),
+                ],
+            )
         detail = {"mirrored": names, "plane": plane}
 
     if not report.ok:
@@ -1338,6 +1903,7 @@ def create_pattern(
 # set_material
 # ---------------------------------------------------------------------------
 
+
 def set_material(
     session: SolidWorksSession,
     material: str,
@@ -1358,10 +1924,13 @@ def set_material(
     """
     doc = session.require_doc("PART")
 
-    report = compat.invoke_any(doc, [
-        ("SetMaterialPropertyName2", (configuration, library, material)),
-        ("SetMaterialPropertyName", (library, material)),
-    ])
+    report = compat.invoke_any(
+        doc,
+        [
+            ("SetMaterialPropertyName2", (configuration, library, material)),
+            ("SetMaterialPropertyName", (library, material)),
+        ],
+    )
     if not report.ok:
         raise SolidWorksError(
             "MATERIAL_FAILED",
@@ -1382,7 +1951,7 @@ def set_material(
                 "requested": material,
                 "library": library,
                 "hint": "Names must match the library exactly. Check the Material dialog in "
-                        "SolidWorks for the precise spelling.",
+                "SolidWorks for the precise spelling.",
             },
         )
 
@@ -1396,6 +1965,7 @@ def set_material(
 # ---------------------------------------------------------------------------
 # modify_dimension
 # ---------------------------------------------------------------------------
+
 
 def modify_dimension(
     session: SolidWorksSession,
@@ -1433,12 +2003,12 @@ def modify_dimension(
             "DIMENSION_NOT_FOUND",
             f"No dimension named '{name}'.",
             hint="Use the exact full-name from analyze_model(analysis_type='features'), "
-                 "e.g. 'D1@Boss-Extrude1@part.Part'.",
+            "e.g. 'D1@Boss-Extrude1@part.Part'.",
         )
 
     si_value = units.deg_to_rad(value) if is_angle else converter.to_meters(value, resolved_unit)
     try:
-        dimension.SystemValue = si_value
+        compat.set_dimension_value(dimension, si_value)
     except Exception as exc:
         raise SolidWorksError(
             "DIMENSION_SET_FAILED",
@@ -1454,17 +2024,19 @@ def modify_dimension(
     return {
         "dimension": name,
         "requested": (
-            {"value": value, "unit": "deg"} if is_angle
-            else converter.describe(si_value, resolved_unit)
+            {"value": value, "unit": "deg"} if is_angle else converter.describe(si_value, resolved_unit)
         ),
         "effective": (
-            {"value": round(units.rad_to_deg(effective), 6), "unit": "deg"} if is_angle
+            {"value": round(units.rad_to_deg(effective), 6), "unit": "deg"}
+            if is_angle
             else converter.describe(effective, resolved_unit)
         ),
         "clamped": drifted,
         "note": (
             "SolidWorks applied a different value than requested -- an equation or "
-            "relation is driving this dimension." if drifted else None
+            "relation is driving this dimension."
+            if drifted
+            else None
         ),
         "feature_errors": compat.error_count(doc),
         "body": selection.body_summary(doc) if session.doc_type(doc) == "PART" else None,
@@ -1475,15 +2047,34 @@ def modify_dimension(
 # edit_feature
 # ---------------------------------------------------------------------------
 
+
+def _named_feature(doc, feature: str | None):
+    """A top-level feature, or a sub-feature such as a mate, by exact name."""
+    require(feature, "feature", hint="The exact feature-tree name.")
+    names: list[str] = []
+    target = compat.find_feature(doc, feature, collect=names) or compat.find_sub_feature(doc, feature)
+    if target is None:
+        raise ToolError(
+            "FEATURE_NOT_FOUND",
+            f"No feature named '{feature}'.",
+            hint="Names must match the feature tree exactly.",
+            details={"available": names},
+        )
+    return target
+
+
 def edit_feature(
     session: SolidWorksSession,
     action: str,
     *,
     feature: str | None = None,
     new_name: str | None = None,
+    parameters: dict | None = None,
+    unit: str | None = None,
+    converter: units.UnitConverter | None = None,
 ) -> dict:
     """Structurally edit a named feature: suppress, unsuppress, delete, rename,
-    or move the rollback bar.
+    inspect or modify its definition, or move the rollback bar.
 
     Suppress, delete and rollback all change topology, so face and edge indices
     captured earlier will no longer refer to the same geometry -- re-run
@@ -1492,13 +2083,23 @@ def edit_feature(
     Args:
         action: ``"suppress"``, ``"unsuppress"``, ``"delete"``, ``"rename"``,
             ``"rollback_to"`` (roll the bar to just before ``feature``), or
-            ``"rollback_end"`` (roll to the end of the tree).
-        feature: Exact feature-tree name. Not needed for ``rollback_end``.
+            ``"rollback_end"`` (roll to the end of the tree), ``"inspect"``
+            (state plus typed parameters where an adapter exists), or
+            ``"modify"`` (apply ``parameters`` through the definition).
+        feature: Exact feature-tree name, including mates inside the MateGroup.
+            Not needed for ``rollback_end``.
         new_name: Required for ``action="rename"``.
+        parameters: Required for ``modify``; see :mod:`.definitions`.
+        unit: Unit for length parameters.
     """
     doc = session.active_doc()
     verb = one_of(action, "action", EDIT_ACTIONS)
     manager = pm(doc, "FeatureManager", default=None)
+    converter = converter or units.UnitConverter(session.config.default_unit)
+
+    if verb == "inspect":
+        # Read-only: do not close an open sketch.
+        return {"action": verb, **definitions.inspect(doc, _named_feature(doc, feature), converter, unit)}
 
     _exit_sketch_capturing_profile(doc)
 
@@ -1511,36 +2112,39 @@ def edit_feature(
     require(feature, "feature", hint="The exact feature-tree name.")
 
     if verb == "rollback_to":
-        report = compat.invoke_bool(manager, [
-            ("EditRollback", (enums.ROLLBACK_TO_BEFORE_FEATURE, feature)),
-        ])
+        report = compat.invoke_bool(
+            manager,
+            [
+                ("EditRollback", (enums.ROLLBACK_TO_BEFORE_FEATURE, feature)),
+            ],
+        )
         if not report.ok:
             raise ToolError(
                 "ROLLBACK_FAILED",
                 f"Could not roll back to before '{feature}'.",
                 details={"available": compat.feature_names(doc)},
             )
-        return {"action": verb, "feature": feature,
-                "body": selection.body_summary(doc) if session.doc_type(doc) == "PART" else None}
+        return {
+            "action": verb,
+            "feature": feature,
+            "body": selection.body_summary(doc) if session.doc_type(doc) == "PART" else None,
+        }
 
-    names: list[str] = []
-    target = compat.find_feature(doc, feature, collect=names)
-    if target is None:
-        raise ToolError(
-            "FEATURE_NOT_FOUND",
-            f"No feature named '{feature}'.",
-            hint="Names must match the feature tree exactly.",
-            details={"available": names},
-        )
-
+    target = _named_feature(doc, feature)
     result_name = feature
+
+    if verb == "modify":
+        return {"action": verb, **definitions.modify(doc, target, parameters, converter, unit)}
 
     if verb in {"suppress", "unsuppress"}:
         state = enums.SUPPRESS_FEATURE if verb == "suppress" else enums.UNSUPPRESS_FEATURE
-        report = compat.invoke_bool(target, [
-            ("SetSuppression2", (state, enums.THIS_CONFIGURATION, nothing())),
-            ("SetSuppression", (state,)),
-        ])
+        report = compat.invoke_bool(
+            target,
+            [
+                ("SetSuppression2", (state, enums.THIS_CONFIGURATION, nothing())),
+                ("SetSuppression", (state,)),
+            ],
+        )
         if not report.ok:
             raise SolidWorksError(
                 "SUPPRESSION_FAILED",
@@ -1554,9 +2158,7 @@ def edit_feature(
             target.Name = new_name
             result_name = new_name
         except Exception as exc:
-            raise SolidWorksError(
-                "RENAME_FAILED", f"Could not rename '{feature}': {exc}"
-            ) from None
+            raise SolidWorksError("RENAME_FAILED", f"Could not rename '{feature}': {exc}") from None
 
     else:  # delete
         # Selecting the resolved IFeature (rather than SelectByID2 with
@@ -1564,9 +2166,7 @@ def edit_feature(
         # fails for sketches and reference geometry.
         selection.clear(doc)
         if not selection.select_feature(target):
-            raise ToolError(
-                "FEATURE_NOT_FOUND", f"'{feature}' could not be selected for deletion."
-            )
+            raise ToolError("FEATURE_NOT_FOUND", f"'{feature}' could not be selected for deletion.")
         compat.invoke_any(doc, [("EditDelete", ())])
         result_name = None
 

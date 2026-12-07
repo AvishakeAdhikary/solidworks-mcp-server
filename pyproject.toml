@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "solidworks-mcp"
 version = "1.0.0"
-description = "MCP server for SolidWorks 2018-2026 via pure-Python COM automation"
+description = "MCP server for SolidWorks 2018-2027 via pure-Python COM automation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -18,18 +18,15 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
 ]
 
 dependencies = [
-    "mcp>=1.2.0",
+    "mcp>=2.3.0,<3",
+    "pydantic>=2.6",
     "pywin32>=306; sys_platform == 'win32'",
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.0",
-    "ruff>=0.5",
+    "pyyaml>=6.0",
 ]
 
 [project.scripts]
@@ -38,18 +35,44 @@ solidworks-mcp = "solidworks_mcp.server:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"solidworks_mcp.skills" = ["*/SKILL.md", "*/references/*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Offline tests import the pure-Python layers only; anything needing live COM is
 # marked and skipped automatically off Windows.
-markers = ["requires_solidworks: needs a running SolidWorks installation"]
+markers = [
+    "windows: needs Windows (pywin32 / winreg)",
+    "solidworks: needs a running SolidWorks installation",
+    "photoview: needs the PhotoView 360 add-in (SolidWorks 2018-2023, Premium licence)",
+    "sw_license: needs a specific SolidWorks licence tier",
+    "live: drives a real SolidWorks; also requires SOLIDWORKS_MCP_LIVE=1",
+    "requires_solidworks: legacy alias of 'solidworks'",
+]
+addopts = "-ra"
 
 [tool.ruff]
 line-length = 110
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+# Codes from security/blind-except linters (bandit, flake8-blind-except) that the
+# existing code annotates deliberately. Declaring them external keeps those
+# annotations as documentation instead of RUF100 flagging them as unused.
+external = ["BLE001", "S102", "S603", "E306"]
+select = [
+    "E", "F", "W",  # pycodestyle / pyflakes
+    "I",            # import ordering
+    "UP",           # pyupgrade
+    "B",            # bugbear: common Python errors
+    "SIM",          # simplifications
+    "C4",           # comprehensions
+    "C90",          # mccabe complexity
+    "PIE",          # misc. lint
+    "PT",           # pytest style
+    "RUF100",       # unused noqa directives
+]
 ignore = [
     # Broad excepts and bare re-raises are intentional throughout the COM layer: a
     # late-bound call can fail in a dozen unrelated ways depending on the SolidWorks
@@ -64,4 +87,19 @@ ignore = [
     "SIM112",
     # zip() over polyline point runs is intentionally pairwise-truncating.
     "B905",
+]
+
+[tool.ruff.lint.mccabe]
+# New code stays under this. The handful of pre-existing, live-verified dispatch
+# functions above it carry a function-level `noqa: C901` with the reason.
+max-complexity = 15
+
+
+[dependency-groups]
+bench = [
+    "anthropic>=0.70",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.15",
 ]

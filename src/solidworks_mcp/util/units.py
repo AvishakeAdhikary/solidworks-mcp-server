@@ -39,14 +39,32 @@ TO_METERS: dict[Unit, float] = {
 }
 
 ALIASES: dict[str, Unit] = {
-    "m": Unit.METER, "meter": Unit.METER, "meters": Unit.METER, "metre": Unit.METER,
-    "metres": Unit.METER, "si": Unit.METER,
-    "cm": Unit.CENTIMETER, "centimeter": Unit.CENTIMETER, "centimeters": Unit.CENTIMETER,
-    "mm": Unit.MILLIMETER, "millimeter": Unit.MILLIMETER, "millimeters": Unit.MILLIMETER,
-    "millimetre": Unit.MILLIMETER, "millimetres": Unit.MILLIMETER,
-    "um": Unit.MICRON, "micron": Unit.MICRON, "microns": Unit.MICRON, "micrometer": Unit.MICRON,
-    "in": Unit.INCH, "inch": Unit.INCH, "inches": Unit.INCH, '"': Unit.INCH,
-    "ft": Unit.FOOT, "foot": Unit.FOOT, "feet": Unit.FOOT, "'": Unit.FOOT,
+    "m": Unit.METER,
+    "meter": Unit.METER,
+    "meters": Unit.METER,
+    "metre": Unit.METER,
+    "metres": Unit.METER,
+    "si": Unit.METER,
+    "cm": Unit.CENTIMETER,
+    "centimeter": Unit.CENTIMETER,
+    "centimeters": Unit.CENTIMETER,
+    "mm": Unit.MILLIMETER,
+    "millimeter": Unit.MILLIMETER,
+    "millimeters": Unit.MILLIMETER,
+    "millimetre": Unit.MILLIMETER,
+    "millimetres": Unit.MILLIMETER,
+    "um": Unit.MICRON,
+    "micron": Unit.MICRON,
+    "microns": Unit.MICRON,
+    "micrometer": Unit.MICRON,
+    "in": Unit.INCH,
+    "inch": Unit.INCH,
+    "inches": Unit.INCH,
+    '"': Unit.INCH,
+    "ft": Unit.FOOT,
+    "foot": Unit.FOOT,
+    "feet": Unit.FOOT,
+    "'": Unit.FOOT,
 }
 
 
@@ -99,9 +117,7 @@ class UnitConverter:
         """Convert a COM length in metres back to the display unit."""
         return float(value) / TO_METERS[parse_unit(unit, self._default)]
 
-    def points_to_meters(
-        self, values, unit: str | Unit | None = None
-    ) -> list[float]:
+    def points_to_meters(self, values, unit: str | Unit | None = None) -> list[float]:
         """Convert a flat coordinate sequence to metres, preserving order."""
         factor = TO_METERS[parse_unit(unit, self._default)]
         return [float(v) * factor for v in values]

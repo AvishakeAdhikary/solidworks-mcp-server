@@ -1,0 +1,32 @@
+# A sheet-metal tray: base flange, two edge flanges, and a closed hem on one
+# flange's top edge. A sketch on the Top plane maps its Y axis to model -Z, so
+# the blank spans z = 0 to -80 mm.
+version: 1
+document: {type: part, mode: new}
+units: mm
+parameters:
+  t: 1.5
+features:
+  - id: blank
+    op: sketch
+    plane: top
+    entities:
+      - {type: rectangle, x1: 0, y1: 0, x2: 120, y2: 80}
+  - {id: base, op: base_flange, profile: blank, thickness: $t, bend_radius: $t}
+
+  - id: front_wall
+    op: edge_flange
+    length: 30
+    edge: {of: base, type: straight, direction: x, near: [60, 0, 0]}
+  - id: back_wall
+    op: edge_flange
+    length: 30
+    edge: {of: base, type: straight, direction: x, near: [60, 0, -80]}
+
+  - id: front_hem
+    op: hem
+    type: closed
+    length: 6
+    edges: {of: front_wall, type: straight, direction: x, select: top, near: [60, 30, 0]}
+verification:
+  expect: {bodies: 1}

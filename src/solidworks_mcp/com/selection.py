@@ -19,6 +19,7 @@ Coordinate selection stays available as a fallback for interactive use.
 from __future__ import annotations
 
 import logging
+import math
 
 from . import compat, enums
 from .compat import nothing, pm
@@ -27,8 +28,41 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# Pure geometry helpers (no COM; shared with the DSL selector matcher)
+# ---------------------------------------------------------------------------
+
+
+def matches_axis(record: dict, kind: str, axis_vector: list[float], tolerance: float = 0.02) -> bool:
+    """Whether an entity's direction is roughly parallel to ``axis_vector`` (either sense).
+
+    Args:
+        record: A :func:`face_geometry` or :func:`edge_geometry` dict.
+        kind: ``"faces"`` or ``"edges"``.
+        axis_vector: Unit vector to compare with.
+    """
+    if kind == "faces":
+        direction = record.get("normal") or record.get("axis")
+    else:
+        start, end = record.get("start"), record.get("end")
+        if start and end:
+            direction = [end[i] - start[i] for i in range(3)]
+        else:
+            direction = record.get("circle", {}).get("axis")
+
+    if not direction:
+        return False
+    length = math.sqrt(sum(v**2 for v in direction))
+    if length == 0:
+        return False
+    unit_direction = [v / length for v in direction]
+    dot = abs(sum(unit_direction[i] * axis_vector[i] for i in range(3)))
+    return dot >= 1.0 - tolerance
+
+
+# ---------------------------------------------------------------------------
 # Basic selection
 # ---------------------------------------------------------------------------
+
 
 def clear(doc) -> None:
     """Drop the current selection list."""
@@ -150,6 +184,7 @@ def select_feature_by_name(doc, name: str, append: bool = False, mark: int = 0) 
 # Language-independent plane resolution
 # ---------------------------------------------------------------------------
 
+
 def select_plane(doc, plane_name: str, append: bool = False, mark: int = 0) -> bool:
     """Select a reference plane, tolerating localised default-plane names.
 
@@ -185,8 +220,9 @@ def select_plane(doc, plane_name: str, append: bool = False, mark: int = 0) -> b
         if seen == ordinal:
             if not append:
                 clear(doc)
-            logger.debug("Resolved plane %r by ordinal %d (%s)", plane_name, ordinal,
-                         compat.feature_name(feature))
+            logger.debug(
+                "Resolved plane %r by ordinal %d (%s)", plane_name, ordinal, compat.feature_name(feature)
+            )
             return select_feature(feature, append=append, mark=mark)
         seen += 1
     return False
@@ -195,6 +231,7 @@ def select_plane(doc, plane_name: str, append: bool = False, mark: int = 0) -> b
 # ---------------------------------------------------------------------------
 # Topology enumeration -- the source of stable indices
 # ---------------------------------------------------------------------------
+
 
 def solid_bodies(doc) -> list:
     """Every solid body of a part, in deterministic order.
@@ -315,6 +352,7 @@ def index_of_entity(candidates: list, entity) -> int:
 # Geometry readers
 # ---------------------------------------------------------------------------
 
+
 def _clean(values, precision: int) -> list[float]:
     """Round coordinates and normalise ``-0.0`` to ``0.0``."""
     return [round(v, precision) + 0.0 for v in values]
@@ -395,6 +433,32 @@ def face_geometry(face, precision: int = 6) -> dict:
     return info
 
 
+def curve_point(curve, parameter: float) -> list[float]:
+    """``[x, y, z, ...]`` of ``curve`` at ``parameter``; empty when unavailable.
+
+    ``ICurve.Evaluate2(Parameter, NumberOfDerivatives)`` (2007 SP5+) supersedes the
+    obsolete ``Evaluate``, which stays as the fallback.
+    """
+    point = compat.as_floats(pm(curve, "Evaluate2", parameter, 0, default=None))
+    if len(point) < 3:
+        point = compat.as_floats(pm(curve, "Evaluate", parameter, default=None))
+    return point
+
+
+def edge_point(edge, curve, parameter: float) -> list[float]:
+    """``[x, y, z, ...]`` of an edge at one of its ``GetCurveParams2`` parameters.
+
+    ``IEdge.Evaluate2`` first. Verified on 2023: for an edge whose parameter range
+    is negative (t in [-0.1, 0]), ``ICurve.Evaluate2`` at the mid parameter lands
+    off the edge (x = 150 mm on a 100 mm plate), while the edge evaluates to the
+    true midpoint. The curve stays as the fallback.
+    """
+    point = compat.as_floats(pm(edge, "Evaluate2", parameter, 0, default=None))
+    if len(point) < 3:
+        point = curve_point(curve, parameter)
+    return point
+
+
 def edge_geometry(edge, precision: int = 6) -> dict:
     """Describe an edge: endpoints, midpoint, length, and circle parameters.
 
@@ -417,9 +481,7 @@ def edge_geometry(edge, precision: int = 6) -> dict:
     curve = pm(edge, "GetCurve", default=None)
     if curve is not None:
         if start_param is not None and end_param is not None:
-            midpoint = compat.as_floats(
-                pm(curve, "Evaluate", (start_param + end_param) / 2.0, default=None)
-            )
+            midpoint = edge_point(edge, curve, (start_param + end_param) / 2.0)
             if len(midpoint) >= 3:
                 info["mid"] = [round(v, precision) for v in midpoint[0:3]]
             length = pm(curve, "GetLength3", start_param, end_param, default=None)
@@ -455,8 +517,8 @@ def edge_geometry(edge, precision: int = 6) -> dict:
 
 
 def vertex_point(vertex, precision: int = 6) -> list[float] | None:
-    """The 3D coordinates of a vertex."""
-    point = compat.as_floats(pm(vertex, "Point", default=None))
+    """The 3D coordinates of a vertex (``IVertex.GetPoint``; there is no ``Point`` member)."""
+    point = compat.as_floats(pm(vertex, "GetPoint", default=None))
     if len(point) >= 3:
         return [round(v, precision) for v in point[0:3]]
     return None

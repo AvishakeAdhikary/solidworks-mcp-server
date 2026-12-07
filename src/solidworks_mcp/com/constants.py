@@ -33,7 +33,7 @@ _table: dict[str, int] | None = None
 _source: str = "not attempted"
 
 
-def _load_table() -> dict[str, int]:
+def _load_table() -> dict[str, int]:  # noqa: C901 - pre-existing, live-verified dispatch; not refactored to avoid behaviour risk
     """Build a ``{enum member name: value}`` map from ``swconst.tlb``.
 
     Returns an empty map on any failure -- a missing or unreadable type library is
@@ -146,7 +146,9 @@ def resolve(name: str, fallback: int) -> int:
         logger.warning(
             "Constant %s is %d on this SolidWorks build, not the built-in fallback %d "
             "-- using the build's value.",
-            name, value, fallback,
+            name,
+            value,
+            fallback,
         )
     return value
 
@@ -204,6 +206,7 @@ _ENUM_BINDINGS: dict[str, str] = {
     "END_MID_PLANE": "swEndCondMidPlane",
     "END_UP_TO_BODY": "swEndCondUpToBody",
     "END_UP_TO_NEXT": "swEndCondUpToNext",
+    "END_UP_TO_SELECTION": "swEndCondUpToSelection",
     "START_SKETCH_PLANE": "swStartSketchPlane",
     "START_SURFACE": "swStartSurface",
     "START_VERTEX": "swStartVertex",
@@ -250,6 +253,8 @@ _ENUM_BINDINGS: dict[str, str] = {
     "EDGE_FLANGE_USE_DEFAULT_RADIUS": "swInsertEdgeFlangeUseDefaultRadius",
     "EDGE_FLANGE_USE_RELIEF_RATIO": "swInsertEdgeFlangeUseReliefRatio",
     "EDGE_FLANGE_USE_DEFAULT_RELIEF": "swInsertEdgeFlangeUseDefaultRelief",
+    "EDGE_FLANGE_FLIP_DIR": "swInsertEdgeFlangeFlipDir",
+    "EDGE_FLANGE_DO_OFFSET": "swInsertEdgeFlangeDoOffset",
     # Mates
     "MATE_COINCIDENT": "swMateCOINCIDENT",
     "MATE_CONCENTRIC": "swMateCONCENTRIC",
@@ -261,11 +266,44 @@ _ENUM_BINDINGS: dict[str, str] = {
     "MATE_SYMMETRIC": "swMateSYMMETRIC",
     "MATE_WIDTH": "swMateWIDTH",
     "MATE_LOCK": "swMateLOCK",
+    "MATE_CAMFOLLOWER": "swMateCAMFOLLOWER",
+    "MATE_GEAR": "swMateGEAR",
+    "MATE_RACKPINION": "swMateRACKPINION",
+    "MATE_PATH": "swMatePATH",
+    "MATE_SCREW": "swMateSCREW",
+    "MATE_LINEARCOUPLER": "swMateLINEARCOUPLER",
+    "MATE_UNIVERSALJOINT": "swMateUNIVERSALJOINT",
+    "MATE_SLOT": "swMateSLOT",
+    "MATE_HINGE": "swMateHINGE",
+    "MATE_PROFILECENTER": "swMatePROFILECENTER",
+    "MATE_WIDTH_CENTERED": "swMateWidth_Centered",
+    "MATE_WIDTH_FREE": "swMateWidth_Free",
+    "MATE_WIDTH_DIMENSION": "swMateWidth_Dimension",
+    "MATE_WIDTH_PERCENT": "swMateWidth_Percent",
+    "EXPLODE_DIRECTION_UNSET": "swExplodeDirectionIndex_Unknown",
+    "EXPLODE_ROTATION_XY_RING": "swRotationAxisIndex_XYRing",
+    "CAMERA_TYPE_AIMED": "swCameraType_AimedAtTarget",
+    "CAMERA_TYPE_FLOATING": "swCameraType_Floating",
+    "CAMERA_POSITION_CARTESIAN": "swCameraPosition_Cartesian",
+    "CAMERA_POSITION_SPHERICAL": "swCameraPosition_Spherical",
+    "HINGE_ENTITY_CONCENTRIC": "swHingeMateEntityType_Concentric",
+    "HINGE_ENTITY_COINCIDENT": "swHingeMateEntityType_Coincident",
+    "HINGE_ENTITY_ANGLE": "swHingeMateEntityType_Angle",
+    "CAM_ENTITY_PATH": "swCamMateEntityType_CamPath",
+    "CAM_ENTITY_FOLLOWER": "swCamMateEntityType_CamFollower",
+    "RACK_ENTITY_RACK": "swRackPinionMateEntityType_Rack",
+    "RACK_ENTITY_PINION": "swRackPinionMateEntityType_Pinion",
+    "HEM_TYPE_OPEN": "swHemTypeOpen",
+    "HEM_TYPE_CLOSED": "swHemTypeClosed",
+    "HEM_TYPE_TEAR_DROP": "swHemTypeTearDrop",
+    "HEM_TYPE_ROLLED": "swHemTypeRolled",
+    "HEM_TYPE_DOUBLE": "swHemTypeDouble",
+    "HEM_POSITION_INSIDE": "swHemPositionTypeInside",
+    "HEM_POSITION_OUTSIDE": "swHemPositionTypeOutside",
     "ALIGN_ALIGNED": "swMateAlignALIGNED",
     "ALIGN_ANTI_ALIGNED": "swMateAlignANTI_ALIGNED",
     "ALIGN_CLOSEST": "swMateAlignCLOSEST",
-    "ADD_COMPONENT_CURRENT_SELECTED_CONFIG":
-        "swAddComponentConfigOptions_CurrentSelectedConfig",
+    "ADD_COMPONENT_CURRENT_SELECTED_CONFIG": "swAddComponentConfigOptions_CurrentSelectedConfig",
     # Drawings
     "INSERT_DIMS_MARKED_FOR_DRAWING": "swInsertDimensionsMarkedForDrawing",
     "INSERT_DIMS_NOT_MARKED_FOR_DRAWING": "swInsertDimensionsNotMarkedForDrawing",
@@ -289,6 +327,14 @@ _ENUM_BINDINGS: dict[str, str] = {
     "PREF_DEFAULT_TEMPLATE_DRAWING": "swDefaultTemplateDrawing",
     # Export
     "EXPORT_PDF_DATA": "swExportPdfData",
+    # swConstrainedStatus_e
+    "CONSTRAINED_UNKNOWN": "swUnknownConstraint",
+    "CONSTRAINED_UNDER": "swUnderConstrained",
+    "CONSTRAINED_FULLY": "swFullyConstrained",
+    "CONSTRAINED_OVER": "swOverConstrained",
+    "CONSTRAINED_NO_SOLUTION": "swNoSolution",
+    "CONSTRAINED_INVALID_SOLUTION": "swInvalidSolution",
+    "CONSTRAINED_AUTOSOLVE_OFF": "swAutosolveOff",
 }
 
 _sync_report: dict | None = None

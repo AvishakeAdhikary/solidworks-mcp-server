@@ -7,8 +7,9 @@ dispatch logic (exercised against fake COM objects that reproduce the real
 failure modes -- a property where a method was expected, an arity mismatch, a null
 return).
 
-The COM-touching layers are covered by ``test_live.py``, which is skipped unless
-SolidWorks is present.
+``compat`` imports pywin32 lazily, so all of this runs on Linux and macOS too.
+Live COM behaviour is covered by ``tests/integration``, skipped unless SolidWorks
+is present and ``SOLIDWORKS_MCP_LIVE=1``.
 """
 
 from __future__ import annotations
@@ -21,13 +22,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from solidworks_mcp.com import enums  # noqa: E402
-from solidworks_mcp.util import result as R  # noqa: E402
-from solidworks_mcp.util import units  # noqa: E402
+from solidworks_mcp.com import compat, enums
+from solidworks_mcp.config import Config, load_config
+from solidworks_mcp.util import result as R
+from solidworks_mcp.util import units
 
 # ---------------------------------------------------------------------------
 # Units
 # ---------------------------------------------------------------------------
+
 
 class TestUnits:
     def test_millimetres_are_the_default(self):
@@ -95,6 +98,7 @@ class TestUnits:
 # Result envelope
 # ---------------------------------------------------------------------------
 
+
 class TestResultEnvelope:
     def test_success_shape(self):
         payload = json.loads(R.ok("demo", "it worked", {"feature": "Boss-Extrude1"}))
@@ -103,9 +107,7 @@ class TestResultEnvelope:
         assert payload["data"]["feature"] == "Boss-Extrude1"
 
     def test_failure_carries_a_code_and_a_hint(self):
-        payload = json.loads(
-            R.fail("demo", "NO_ACTIVE_DOCUMENT", "nothing open", hint="call new_document")
-        )
+        payload = json.loads(R.fail("demo", "NO_ACTIVE_DOCUMENT", "nothing open", hint="call new_document"))
         assert payload["ok"] is False
         assert payload["error"]["code"] == "NO_ACTIVE_DOCUMENT"
         assert payload["error"]["hint"] == "call new_document"
@@ -139,6 +141,7 @@ class TestResultEnvelope:
 # ---------------------------------------------------------------------------
 # Argument coercion
 # ---------------------------------------------------------------------------
+
 
 class TestArgumentCoercion:
     def test_accepts_a_real_list(self):
@@ -185,18 +188,29 @@ class TestArgumentCoercion:
     def test_one_of_lists_the_valid_options_on_failure(self):
         with pytest.raises(R.ToolError) as excinfo:
             R.one_of("bevel", "feature_type", {"boss", "cut"})
-        assert "boss" in excinfo.value.hint and "cut" in excinfo.value.hint
+        assert "boss" in excinfo.value.hint
+        assert "cut" in excinfo.value.hint
 
 
 # ---------------------------------------------------------------------------
 # Enum tables
 # ---------------------------------------------------------------------------
 
+
 class TestEnums:
     def test_revision_maps_to_marketing_year(self):
         assert enums.year_for_revision("33.2.0") == 2025
         assert enums.year_for_revision("31") == 2023
         assert enums.year_for_revision("34.1.5") == 2026
+        # SolidWorks 2027 SP0 reports revision 35.0 (2027 API Help, IsFrozen page).
+        assert enums.year_for_revision("35.0.0") == 2027
+
+    def test_every_supported_year_has_a_revision_mapping(self):
+        from solidworks_mcp import SUPPORTED_SOLIDWORKS_YEARS
+
+        years = SUPPORTED_SOLIDWORKS_YEARS
+        assert years == tuple(range(2018, 2028))
+        assert set(years) <= set(enums.REVISION_TO_YEAR.values())
 
     def test_unknown_revision_returns_none_rather_than_guessing(self):
         assert enums.year_for_revision("not-a-version") is None
@@ -231,10 +245,6 @@ class TestEnums:
 # ---------------------------------------------------------------------------
 # Compatibility layer
 # ---------------------------------------------------------------------------
-
-pytest.importorskip("pythoncom", reason="the compat module imports pywin32")
-
-from solidworks_mcp.com import compat  # noqa: E402
 
 
 class FakeProperty:
@@ -280,9 +290,10 @@ class TestPropertyOrMethod:
         assert compat.has_member(FakeMethod(), "GetNothing") is False
 
     def test_first_member_picks_the_newest_available(self):
-        assert compat.first_member(
-            FakeMethod(), ["GetTypeName3", "GetTypeName2", "GetTypeName"]
-        ) == "GetTypeName2"
+        assert (
+            compat.first_member(FakeMethod(), ["GetTypeName3", "GetTypeName2", "GetTypeName"])
+            == "GetTypeName2"
+        )
 
 
 class FakeFeatureManager:
@@ -315,10 +326,13 @@ class FakeFeatureManager:
 class TestInvokeFirst:
     def test_modern_build_wins_on_the_first_candidate(self):
         manager = FakeFeatureManager(generation=3)
-        report = compat.invoke_first(manager, [
-            ("FeatureExtrusion3", tuple(range(23))),
-            ("FeatureExtrusion2", tuple(range(20))),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                ("FeatureExtrusion3", tuple(range(23))),
+                ("FeatureExtrusion2", tuple(range(20))),
+            ],
+        )
         assert report.ok
         assert report.value == "Boss-Extrude1"
         assert report.signature == "FeatureExtrusion3/23"
@@ -327,10 +341,13 @@ class TestInvokeFirst:
 
     def test_older_build_falls_through_to_the_legacy_signature(self):
         manager = FakeFeatureManager(generation=2)
-        report = compat.invoke_first(manager, [
-            ("FeatureExtrusion3", tuple(range(23))),
-            ("FeatureExtrusion2", tuple(range(20))),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                ("FeatureExtrusion3", tuple(range(23))),
+                ("FeatureExtrusion2", tuple(range(20))),
+            ],
+        )
         assert report.ok
         assert report.value == "Boss-Extrude1-legacy"
         assert report.signature == "FeatureExtrusion2/20"
@@ -339,19 +356,25 @@ class TestInvokeFirst:
         # Same method name, different argument counts -- how a mid-generation
         # parameter addition is absorbed.
         manager = FakeFeatureManager(generation=2)
-        report = compat.invoke_first(manager, [
-            ("FeatureExtrusion2", tuple(range(23))),
-            ("FeatureExtrusion2", tuple(range(20))),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                ("FeatureExtrusion2", tuple(range(23))),
+                ("FeatureExtrusion2", tuple(range(20))),
+            ],
+        )
         assert report.ok
         assert report.signature == "FeatureExtrusion2/20"
 
     def test_total_failure_reports_every_attempt(self):
         manager = FakeFeatureManager(generation=1)
-        report = compat.invoke_first(manager, [
-            ("FeatureExtrusion3", tuple(range(23))),
-            ("FeatureExtrusion2", tuple(range(99))),
-        ])
+        report = compat.invoke_first(
+            manager,
+            [
+                ("FeatureExtrusion3", tuple(range(23))),
+                ("FeatureExtrusion2", tuple(range(99))),
+            ],
+        )
         assert not report.ok
         assert report.value is None
         diagnostic = report.diagnostic()
@@ -392,9 +415,7 @@ class TestInvokeFirst:
         class PropertyNotMethod:
             FeatureExtrusion3 = "oops"
 
-        report = compat.invoke_first(
-            PropertyNotMethod(), [("FeatureExtrusion3", tuple(range(23)))]
-        )
+        report = compat.invoke_first(PropertyNotMethod(), [("FeatureExtrusion3", tuple(range(23)))])
         assert not report.ok
         diagnostic = report.diagnostic()
         assert "bare str" in diagnostic
@@ -479,8 +500,6 @@ class TestTreeTraversal:
 # Configuration
 # ---------------------------------------------------------------------------
 
-from solidworks_mcp.config import Config, load_config  # noqa: E402
-
 
 class TestConfig:
     def test_defaults_are_sensible(self):
@@ -510,6 +529,7 @@ class TestConfig:
 # Export format table
 # ---------------------------------------------------------------------------
 
+
 class TestExportFormats:
     def test_iges_uses_the_extension_the_translator_accepts(self):
         from solidworks_mcp.ops.documents import EXPORT_FORMATS
@@ -532,6 +552,7 @@ class TestExportFormats:
 # ---------------------------------------------------------------------------
 # Regressions found against live SolidWorks 2023
 # ---------------------------------------------------------------------------
+
 
 class CDispatch:
     """Stands in for a ``win32com`` ``CDispatch``.
@@ -659,10 +680,13 @@ class TestAlreadyInvokedMemberRegression:
                     raise TypeError("wrong arity")
                 return "Boss-Extrude1"
 
-        report = compat.invoke_first(Manager(), [
-            ("FeatureExtrusion3", tuple(range(20))),
-            ("FeatureExtrusion3", tuple(range(23))),
-        ])
+        report = compat.invoke_first(
+            Manager(),
+            [
+                ("FeatureExtrusion3", tuple(range(20))),
+                ("FeatureExtrusion3", tuple(range(23))),
+            ],
+        )
         assert report.ok
         assert report.signature == "FeatureExtrusion3/23"
 
@@ -672,9 +696,18 @@ class TestTreeContainerFiltering:
 
     def test_folder_types_are_containers(self):
         for type_name in (
-            "CommentsFolder", "FavoriteFolder", "HistoryFolder", "SelectionSetFolder",
-            "SensorFolder", "DocsFolder", "SurfaceBodyFolder", "SolidBodyFolder",
-            "EnvFolder", "InkMarkupFolder", "EqnFolder", "MaterialFolder",
+            "CommentsFolder",
+            "FavoriteFolder",
+            "HistoryFolder",
+            "SelectionSetFolder",
+            "SensorFolder",
+            "DocsFolder",
+            "SurfaceBodyFolder",
+            "SolidBodyFolder",
+            "EnvFolder",
+            "InkMarkupFolder",
+            "EqnFolder",
+            "MaterialFolder",
         ):
             assert compat.is_tree_container(type_name), type_name
 
@@ -684,8 +717,13 @@ class TestTreeContainerFiltering:
 
     def test_real_features_are_not_containers(self):
         for type_name in (
-            "ProfileFeature", "Extrusion", "RefPlane", "FlatPattern", "Fillet",
-            "MateGroup", "SMBaseFlange",
+            "ProfileFeature",
+            "Extrusion",
+            "RefPlane",
+            "FlatPattern",
+            "Fillet",
+            "MateGroup",
+            "SMBaseFlange",
         ):
             assert not compat.is_tree_container(type_name), type_name
 
@@ -773,7 +811,9 @@ class TestEnumSync:
             report = swconst.sync_enums()
             assert report["synced"] is True
             assert report["corrected"]["MATE_LOCK"] == {
-                "was": original, "now": 42, "member": "swMateLOCK",
+                "was": original,
+                "now": 42,
+                "member": "swMateLOCK",
             }
             assert enums.MATE_LOCK == 42
             # ...and the derived table followed.
@@ -789,6 +829,7 @@ class TestEnumSync:
 # ---------------------------------------------------------------------------
 # Version support
 # ---------------------------------------------------------------------------
+
 
 class TestVersionSupport:
     """The verdict combining recognized year, live-tested year, and constant
@@ -826,6 +867,12 @@ class TestVersionSupport:
         assert result["level"] == "unsupported"
         assert result["supported"] is False
 
+    def test_2027_is_compatible_but_not_claimed_as_live_tested(self):
+        result = enums.version_support(2027, "35.0.0", constants_verified=True)
+        assert result["level"] == "compatible"
+        assert result["supported"] is True
+        assert result["tested_live"] is False
+
     def test_only_2023_is_pre_marked_as_directly_tested(self):
         assert {2023} == enums.VERIFIED_VERSIONS
 
@@ -833,6 +880,7 @@ class TestVersionSupport:
 # ---------------------------------------------------------------------------
 # Drawing view geometry parsing
 # ---------------------------------------------------------------------------
+
 
 class TestPolylineRecordParsing:
     """``GetPolyLinesAndCurves``' flat array, split into line/curve records.
@@ -853,21 +901,20 @@ class TestPolylineRecordParsing:
     @staticmethod
     def _line_record(count=2):
         # 9-value header: type flag (0 = line) + 7 unused metadata + point count.
-        return [0.0, 0.0, 0.0, 0.0, -1.0, 1.0, -1.0, 0.0, float(count)] + [
-            0.01 * i for i in range(count * 3)
-        ]
+        return [0.0, 0.0, 0.0, 0.0, -1.0, 1.0, -1.0, 0.0, float(count)] + [0.01 * i for i in range(count * 3)]
 
     @staticmethod
     def _curve_record(count=50):
         # 21-value header: type flag (non-zero) + 19 unused metadata + point count.
-        return [1.0] + [0.0] * 18 + [0.0, float(count)] + [
-            0.01 * i for i in range(count * 3)
-        ]
+        return [1.0] + [0.0] * 18 + [0.0, float(count)] + [0.01 * i for i in range(count * 3)]
 
     def test_four_lines_and_one_curve_parse_with_no_leftover(self):
         values = (
-            self._line_record(2) + self._curve_record(50)
-            + self._line_record(2) + self._line_record(2) + self._line_record(2)
+            self._line_record(2)
+            + self._curve_record(50)
+            + self._line_record(2)
+            + self._line_record(2)
+            + self._line_record(2)
         )
         records = self._parse()(values)
         assert records is not None
@@ -890,9 +937,7 @@ class TestPolylineRecordParsing:
         # the bounded fallback scan must still find it rather than giving up.
         header_len = 15
         count = 6
-        weird_curve = [1.0] + [0.0] * (header_len - 2) + [float(count)] + [
-            0.02 * i for i in range(count * 3)
-        ]
+        weird_curve = [1.0] + [0.0] * (header_len - 2) + [float(count)] + [0.02 * i for i in range(count * 3)]
         values = self._line_record(2) + weird_curve
         records = self._parse()(values)
         assert records is not None

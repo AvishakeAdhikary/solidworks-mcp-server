@@ -4,7 +4,7 @@ Locate the SolidWorks installation and its document templates.
 Version-agnostic on purpose: the registry is enumerated rather than probed for a
 specific year, and template discovery walks whatever ``SOLIDWORKS <year>``
 directories actually exist. That is what allows one build of this server to
-drive SolidWorks 2018 through 2026 without a per-version code path.
+drive SolidWorks 2018 through 2027 without a per-version code path.
 """
 
 from __future__ import annotations
@@ -130,10 +130,7 @@ def installed_versions() -> list[dict]:
     for hive, path in _REGISTRY_ROOTS:
         try:
             with winreg.OpenKey(hive, path) as root:
-                releases = [
-                    name for name in _registry_subkeys(root)
-                    if name.upper().startswith("SOLIDWORKS")
-                ]
+                releases = [name for name in _registry_subkeys(root) if name.upper().startswith("SOLIDWORKS")]
                 # Newest year first, so callers can take the first entry.
                 for release in sorted(releases, reverse=True):
                     exe = _executable_for_release(root, release)
@@ -143,9 +140,7 @@ def installed_versions() -> list[dict]:
                     if normalised in seen:
                         continue
                     seen.add(normalised)
-                    found.append(
-                        {"version": release, "executable": exe, "exists": os.path.exists(exe)}
-                    )
+                    found.append({"version": release, "executable": exe, "exists": os.path.exists(exe)})
         except OSError:
             continue
 

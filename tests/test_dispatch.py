@@ -18,14 +18,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-pytest.importorskip("pythoncom", reason="the COM thread needs pywin32")
-
-from solidworks_mcp.com.connection import ComThread, SolidWorksError  # noqa: E402
-from solidworks_mcp.util import result as R  # noqa: E402
+from solidworks_mcp.com.connection import ComThread, SolidWorksError
+from solidworks_mcp.util import result as R
 
 # ---------------------------------------------------------------------------
 # The STA marshalling thread
 # ---------------------------------------------------------------------------
+
 
 class TestComThread:
     @pytest.fixture
@@ -62,7 +61,7 @@ class TestComThread:
         blocked.set()
 
     def test_the_worker_survives_a_failed_call(self, com):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="boom"):
             com.call(lambda: (_ for _ in ()).throw(ValueError("boom")))
         # A raised call must not poison the queue for later work.
         assert com.call(lambda: "still alive") == "still alive"
@@ -77,6 +76,7 @@ class TestComThread:
 # ---------------------------------------------------------------------------
 # The tool decorator
 # ---------------------------------------------------------------------------
+
 
 class FakeConfig:
     default_unit = "mm"
@@ -180,9 +180,7 @@ class TestToolDispatch:
         assert session.ensure_calls == 0
 
     def test_a_connection_failure_becomes_a_coded_envelope(self):
-        session = FakeSession(
-            ensure_error=SolidWorksError("NOT_INSTALLED", "no SolidWorks here")
-        )
+        session = FakeSession(ensure_error=SolidWorksError("NOT_INSTALLED", "no SolidWorks here"))
         try:
             tool = build_decorator(session)
 
@@ -201,9 +199,7 @@ class TestToolDispatch:
 
         @tool("demo")
         def run():
-            raise R.ToolError(
-                "FACE_NOT_FOUND", "index 9 out of range", hint="run analyze_model"
-            )
+            raise R.ToolError("FACE_NOT_FOUND", "index 9 out of range", hint="run analyze_model")
 
         payload = json.loads(run())
         assert payload["error"]["code"] == "FACE_NOT_FOUND"
@@ -278,6 +274,7 @@ class TestToolDispatch:
 # Registration
 # ---------------------------------------------------------------------------
 
+
 class TestToolRegistration:
     """The tool surface itself: names, schemas, and documentation."""
 
@@ -300,28 +297,55 @@ class TestToolRegistration:
         names = {t.name for t in tools}
         expected = {
             # connection
-            "connect_solidworks", "get_solidworks_info", "set_units",
+            "connect_solidworks",
+            "get_solidworks_info",
+            "set_units",
             # documents
-            "new_document", "open_document", "save_document", "close_document",
-            "activate_document", "list_documents", "rebuild_document",
-            "export_document", "set_configuration",
+            "new_document",
+            "open_document",
+            "save_document",
+            "close_document",
+            "activate_document",
+            "list_documents",
+            "rebuild_document",
+            "export_document",
+            "set_configuration",
             # sketching
-            "create_sketch", "edit_sketch", "exit_sketch", "add_sketch_entities",
-            "add_sketch_constraint", "add_sketch_dimension",
+            "create_sketch",
+            "edit_sketch",
+            "exit_sketch",
+            "add_sketch_entities",
+            "add_sketch_constraint",
+            "add_sketch_dimension",
             # features
-            "extrude_feature", "add_edge_feature", "create_rib", "create_shell",
-            "create_hole", "add_reference_geometry", "create_pattern",
-            "set_material", "modify_dimension", "edit_feature",
+            "extrude_feature",
+            "add_edge_feature",
+            "create_rib",
+            "create_shell",
+            "create_hole",
+            "add_reference_geometry",
+            "create_pattern",
+            "set_material",
+            "modify_dimension",
+            "edit_feature",
             # sheet metal
             "sheet_metal_feature",
             # drawings
-            "create_drawing_view", "annotate_drawing", "analyze_drawing",
+            "create_drawing_view",
+            "annotate_drawing",
+            "analyze_drawing",
             # assemblies
-            "insert_component", "add_mate", "analyze_assembly", "save_body_as_part",
+            "insert_component",
+            "add_mate",
+            "analyze_assembly",
+            "save_body_as_part",
             # analysis
-            "analyze_model", "get_selection", "compare_documents",
+            "analyze_model",
+            "get_selection",
+            "compare_documents",
             # scripting
-            "execute_python", "run_macro",
+            "execute_python",
+            "run_macro",
         }
         assert expected <= names, f"missing: {expected - names}"
 
@@ -330,14 +354,35 @@ class TestToolRegistration:
         # add_sketch_entities; separate extrude/cut tools into one extrude_feature.
         names = {t.name for t in tools}
         retired = {
-            "draw_line", "draw_circle", "draw_rectangle", "draw_arc", "draw_polygon",
-            "extrude_sketch", "cut_extrude", "fillet_edges", "chamfer_edges",
-            "close_sketch", "get_sketch_status", "list_features", "get_document_info",
-            "list_open_documents", "create_new_part", "create_new_assembly",
-            "open_new_part", "open_new_assembly", "create_drawing",
-            "add_drawing_view", "add_flat_pattern_view", "add_section_view",
-            "add_drawing_dimension", "auto_dimension_drawing", "auto_center_marks",
-            "add_hole_callout", "batch_export", "verify_state", "ensure_ready",
+            "draw_line",
+            "draw_circle",
+            "draw_rectangle",
+            "draw_arc",
+            "draw_polygon",
+            "extrude_sketch",
+            "cut_extrude",
+            "fillet_edges",
+            "chamfer_edges",
+            "close_sketch",
+            "get_sketch_status",
+            "list_features",
+            "get_document_info",
+            "list_open_documents",
+            "create_new_part",
+            "create_new_assembly",
+            "open_new_part",
+            "open_new_assembly",
+            "create_drawing",
+            "add_drawing_view",
+            "add_flat_pattern_view",
+            "add_section_view",
+            "add_drawing_dimension",
+            "auto_dimension_drawing",
+            "auto_center_marks",
+            "add_hole_callout",
+            "batch_export",
+            "verify_state",
+            "ensure_ready",
         }
         assert not (retired & names), f"redundant tools present: {retired & names}"
 
@@ -350,7 +395,7 @@ class TestToolRegistration:
 
     def test_every_tool_exposes_an_object_schema(self, tools):
         for entry in tools:
-            assert entry.inputSchema.get("type") == "object", entry.name
+            assert entry.input_schema.get("type") == "object", entry.name
 
     def test_required_parameters_are_declared_where_they_matter(self, tools):
         by_name = {t.name: t for t in tools}
@@ -363,7 +408,7 @@ class TestToolRegistration:
             "create_hole": {"face_index", "position", "diameter"},
         }
         for name, required in expectations.items():
-            declared = set(by_name[name].inputSchema.get("required", []))
+            declared = set(by_name[name].input_schema.get("required", []))
             assert required <= declared, f"{name} should require {required - declared}"
 
     def test_tools_that_should_work_with_no_arguments_do(self, tools):
@@ -371,11 +416,19 @@ class TestToolRegistration:
         # call, not an error about a missing analysis_type.
         by_name = {t.name: t for t in tools}
         for name in (
-            "analyze_model", "analyze_assembly", "analyze_drawing", "get_selection",
-            "list_documents", "new_document", "create_sketch", "extrude_feature",
-            "exit_sketch", "connect_solidworks", "get_solidworks_info",
+            "analyze_model",
+            "analyze_assembly",
+            "analyze_drawing",
+            "get_selection",
+            "list_documents",
+            "new_document",
+            "create_sketch",
+            "extrude_feature",
+            "exit_sketch",
+            "connect_solidworks",
+            "get_solidworks_info",
         ):
-            assert not by_name[name].inputSchema.get("required"), (
+            assert not by_name[name].input_schema.get("required"), (
                 f"{name} should be callable with no arguments"
             )
 
@@ -383,6 +436,12 @@ class TestToolRegistration:
         # The single most important usage rule; if the descriptions do not say it,
         # an agent will reach for coordinates and hit ambiguous picks.
         by_name = {t.name: t for t in tools}
-        for name in ("create_sketch", "add_edge_feature", "sheet_metal_feature",
-                     "add_mate", "analyze_model", "get_selection"):
+        for name in (
+            "create_sketch",
+            "add_edge_feature",
+            "sheet_metal_feature",
+            "add_mate",
+            "analyze_model",
+            "get_selection",
+        ):
             assert self._describes_index_selection(by_name[name].description), name

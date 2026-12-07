@@ -1,0 +1,96 @@
+"""Compiled steps: calls into existing ``ops`` functions, by fixed name.
+
+A step is what one plan feature becomes: an ordered list of :class:`OpCall`.
+``target`` is a key into the runner's fixed table of ops functions
+(:data:`TARGETS` lists the allowed keys), never something resolved from user
+text. Arguments that can only be known at run time are placeholders:
+
+* :class:`SelectorArg` -- the stable index (or indices) a selector resolves to.
+* :class:`NodeName` -- the SolidWorks tree name a previous feature ended up with.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+#: Every ops function a compiled plan may call. The runner maps these names to
+#: the functions themselves; the compiler refuses anything else.
+TARGETS = frozenset(
+    {
+        "sketches.create_sketch",
+        "sketches.add_entities",
+        "sketches.edit_sketch",
+        "sketches.exit_sketch",
+        "features.extrude_feature",
+        "features.add_edge_feature",
+        "features.create_shell",
+        "features.set_material",
+        "documents.save_document",
+        "rendering.appearance",
+        "sheetmetal.sheet_metal_feature",
+        "assemblies.insert_component",
+        "assemblies.add_mate",
+    }
+)
+
+
+@dataclass(frozen=True)
+class SelectorArg:
+    """Placeholder for the stable indices the named selector resolves to."""
+
+    name: str
+    many: bool = False  # a list of indices rather than exactly one
+
+    def describe(self) -> str:
+        return f"<{'indices' if self.many else 'index'} of selector '{self.name}'>"
+
+
+@dataclass(frozen=True)
+class NodeName:
+    """Placeholder for the tree name of an earlier plan feature."""
+
+    node_id: str
+
+    def describe(self) -> str:
+        return f"<tree name of '{self.node_id}'>"
+
+
+@dataclass(frozen=True)
+class OpCall:
+    target: str
+    kwargs: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.target not in TARGETS:
+            raise ValueError(f"'{self.target}' is not a registered ops target")
+
+    def describe(self) -> dict:
+        def show(value):
+            if isinstance(value, (SelectorArg, NodeName)):
+                return value.describe()
+            if isinstance(value, (list, tuple)):
+                return [show(v) for v in value]
+            if isinstance(value, dict):
+                return {k: show(v) for k, v in value.items()}
+            return value
+
+        return {"call": self.target, "args": {k: show(v) for k, v in self.kwargs.items()}}
+
+
+@dataclass(frozen=True)
+class CompiledStep:
+    node_id: str
+    op: str
+    calls: tuple[OpCall, ...]
+    #: Index into ``calls`` and the result key holding the created object's name;
+    #: ``None`` for actions (material, save, appearance) that create nothing.
+    result_call: int
+    result_key: str | None
+    #: Whether the feature is a sketch (renamed only once it has been closed).
+    is_sketch: bool = False
+    #: What the step creates: sketch, feature, component, mate or action. Only
+    #: features are renamed to their plan id.
+    kind: str = "feature"
+
+    def describe(self) -> dict:
+        return {"id": self.node_id, "op": self.op, "calls": [c.describe() for c in self.calls]}

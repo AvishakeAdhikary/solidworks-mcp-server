@@ -101,6 +101,17 @@ def from_exception(op: str, exc: BaseException) -> str:
         logger.info("%s failed: %s (%s)", op, exc, code)
         return fail(op, str(code), str(exc), details=getattr(exc, "details", None))
 
+    from . import units
+
+    if isinstance(exc, units.UnknownUnitError):
+        logger.info("%s failed: %s", op, exc)
+        return fail(
+            op,
+            "INVALID_PARAMETER",
+            str(exc),
+            hint="Angles are always in degrees and take no unit; pass is_angle=True where a tool has it.",
+        )
+
     if isinstance(exc, TimeoutError):
         return fail(
             op,
@@ -164,8 +175,7 @@ def parse_json_arg(value, name: str, expect: type = list):
         return parsed
     raise ToolError(
         "INVALID_PARAMETER",
-        f"{name} must be a JSON {expect.__name__} (or a string containing one), "
-        f"got {type(value).__name__}.",
+        f"{name} must be a JSON {expect.__name__} (or a string containing one), got {type(value).__name__}.",
     )
 
 

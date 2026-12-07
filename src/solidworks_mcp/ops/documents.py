@@ -11,8 +11,6 @@ import logging
 import os
 import time
 
-import pythoncom
-
 from ..com import compat, enums, selection
 from ..com import constants as swconst
 from ..com.compat import byref_int, nothing, pm
@@ -24,7 +22,7 @@ logger = logging.getLogger(__name__)
 #: Export formats and the extension SolidWorks infers the translator from.
 EXPORT_FORMATS = {
     "STEP": ".step",
-    "IGES": ".igs",     # the IGES translator rejects '.iges' -> SaveAs error 256
+    "IGES": ".igs",  # the IGES translator rejects '.iges' -> SaveAs error 256
     "STL": ".stl",
     "PARASOLID": ".x_t",
     "3MF": ".3mf",
@@ -73,6 +71,7 @@ def doc_state(session: SolidWorksSession, doc=None) -> dict:
 # Create / open
 # ---------------------------------------------------------------------------
 
+
 def new_document(
     session: SolidWorksSession,
     doc_type: str,
@@ -116,6 +115,8 @@ def new_document(
         # ready yet, one message-loop tick behind. Give the STA thread's queue a
         # moment to catch up and re-read from the SAME reference -- do not create
         # a second document, which would just leave the first one orphaned.
+        import pythoncom  # Windows-only; imported where used so the module imports offline
+
         pythoncom.PumpWaitingMessages()
         time.sleep(0.5)
         title = pm(doc, "GetTitle", default=None)
@@ -184,9 +185,7 @@ def open_document(
         doc, route = _open_with_interconnect(session, file_path, kind, options)
 
     if doc is None:
-        doc = session.app.OpenDoc6(
-            file_path, kind, options, configuration or "", errors, warnings
-        )
+        doc = session.app.OpenDoc6(file_path, kind, options, configuration or "", errors, warnings)
         route = "OpenDoc6"
 
     if doc is None and is_foreign:
@@ -202,14 +201,17 @@ def open_document(
             "OPEN_FAILED",
             f"Could not open '{os.path.basename(file_path)}'. "
             f"OpenDoc6 reported errors={errors.value}, warnings={warnings.value}"
-            + (", and the classic translator and 3D Interconnect fallbacks also failed."
-               if is_foreign else "."),
+            + (
+                ", and the classic translator and 3D Interconnect fallbacks also failed."
+                if is_foreign
+                else "."
+            ),
             {
                 "open_errors": errors.value,
                 "open_warnings": warnings.value,
                 "foreign": is_foreign,
                 "hint": "errors=2097152 means swFileRequiresRepairError; for foreign files "
-                        "that usually means no translator is available. Convert to STEP.",
+                "that usually means no translator is available. Convert to STEP.",
             },
         )
 
@@ -219,8 +221,15 @@ def open_document(
     title = pm(doc, "GetTitle", default=None)
     if title:
         activate_errors = byref_int()
-        pm(session.app, "ActivateDoc3", title, False, enums.ACTIVATE_DONT_REBUILD,
-           activate_errors, default=None)
+        pm(
+            session.app,
+            "ActivateDoc3",
+            title,
+            False,
+            enums.ACTIVATE_DONT_REBUILD,
+            activate_errors,
+            default=None,
+        )
 
     return {
         "document": title,
@@ -262,9 +271,7 @@ def _open_with_interconnect(session, file_path: str, kind: int, options: int):
 
     try:
         prior_enabled = bool(app.GetUserPreferenceToggle(interconnect))
-        prior_parts_only = (
-            bool(app.GetUserPreferenceToggle(parts_only)) if needs_parts_only else False
-        )
+        prior_parts_only = bool(app.GetUserPreferenceToggle(parts_only)) if needs_parts_only else False
     except Exception:
         return None, None
 
@@ -293,6 +300,7 @@ def _open_with_interconnect(session, file_path: str, kind: int, options: int):
 # Save / close / activate
 # ---------------------------------------------------------------------------
 
+
 def save_document(session: SolidWorksSession, file_path: str | None = None) -> dict:
     """Save the active document, in place or to a new path.
 
@@ -313,21 +321,52 @@ def save_document(session: SolidWorksSession, file_path: str | None = None) -> d
         extension = pm(doc, "Extension", default=None)
         saved = False
         if extension is not None:
-            report = compat.invoke_bool(extension, [
-                ("SaveAs3", (file_path, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT,
-                             nothing(), errors, warnings)),
-                ("SaveAs2", (file_path, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT,
-                             nothing(), nothing(), errors, warnings)),
-            ])
+            # IModelDocExtension.SaveAs3(Name, Version, Options, ExportData,
+            # AdvancedSaveAsOptions, Errors, Warnings) -- 7 args, 2018+ (the same
+            # vector export_document already uses). SaveAs (6 args) is the
+            # pre-2018 form. Earlier code passed 6 args to SaveAs3 and 7 to
+            # SaveAs2, so both always failed and Save As fell through to SaveAs4.
+            report = compat.invoke_bool(
+                extension,
+                [
+                    (
+                        "SaveAs3",
+                        (
+                            file_path,
+                            enums.SAVE_AS_CURRENT_VERSION,
+                            enums.SAVE_SILENT,
+                            nothing(),
+                            nothing(),
+                            errors,
+                            warnings,
+                        ),
+                    ),
+                    (
+                        "SaveAs",
+                        (
+                            file_path,
+                            enums.SAVE_AS_CURRENT_VERSION,
+                            enums.SAVE_SILENT,
+                            nothing(),
+                            errors,
+                            warnings,
+                        ),
+                    ),
+                ],
+            )
             saved = report.ok
         if not saved:
-            # IModelDoc2.SaveAs4 predates the Extension-based API.
-            report = compat.invoke_bool(doc, [
-                ("SaveAs4", (file_path, enums.SAVE_AS_CURRENT_VERSION,
-                             enums.SAVE_SILENT, errors, warnings)),
-                ("SaveAs2", (file_path, enums.SAVE_AS_CURRENT_VERSION, "", True,
-                             errors, warnings)),
-            ])
+            # IModelDoc2.SaveAs4(Name, Version, Options, Errors, Warnings): obsolete
+            # but still present in every supported release.
+            report = compat.invoke_bool(
+                doc,
+                [
+                    (
+                        "SaveAs4",
+                        (file_path, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT, errors, warnings),
+                    ),
+                ],
+            )
             saved = report.ok
         if not saved:
             raise SolidWorksError(
@@ -345,10 +384,13 @@ def save_document(session: SolidWorksSession, file_path: str | None = None) -> d
                 hint="Pass file_path to do a Save As.",
             )
         errors, warnings = byref_int(), byref_int()
-        report = compat.invoke_bool(doc, [
-            ("Save3", (enums.SAVE_SILENT, errors, warnings)),
-            ("Save2", (True,)),
-        ])
+        report = compat.invoke_bool(
+            doc,
+            [
+                ("Save3", (enums.SAVE_SILENT, errors, warnings)),
+                ("Save2", (True,)),
+            ],
+        )
         if not report.ok:
             raise SolidWorksError(
                 "SAVE_FAILED",
@@ -376,9 +418,12 @@ def close_document(
             choice between unrelated tasks.
     """
     if close_all:
-        report = compat.invoke_any(session.app, [
-            ("CloseAllDocuments", (True,)),
-        ])
+        report = compat.invoke_any(
+            session.app,
+            [
+                ("CloseAllDocuments", (True,)),
+            ],
+        )
         if not report.ok:
             raise SolidWorksError(
                 "CLOSE_FAILED",
@@ -417,8 +462,7 @@ def activate_document(session: SolidWorksSession, title: str) -> dict:
             ``"bracket.SLDPRT"``).
     """
     errors = byref_int()
-    doc = pm(session.app, "ActivateDoc3", title, False,
-             enums.ACTIVATE_DONT_REBUILD, errors, default=None)
+    doc = pm(session.app, "ActivateDoc3", title, False, enums.ACTIVATE_DONT_REBUILD, errors, default=None)
     if doc is None:
         doc = pm(session.app, "ActivateDoc2", title, False, errors, default=None)
 
@@ -444,13 +488,15 @@ def list_documents(session: SolidWorksSession) -> dict:
     entries = []
     for doc in docs:
         title = pm(doc, "GetTitle", default=None)
-        entries.append({
-            "title": title,
-            "type": session.doc_type(doc),
-            "path": pm(doc, "GetPathName", default="") or None,
-            "active": title == active_title,
-            "modified": bool(pm(doc, "GetSaveFlag", default=False)),
-        })
+        entries.append(
+            {
+                "title": title,
+                "type": session.doc_type(doc),
+                "path": pm(doc, "GetPathName", default="") or None,
+                "active": title == active_title,
+                "modified": bool(pm(doc, "GetSaveFlag", default=False)),
+            }
+        )
     return {"count": len(entries), "documents": entries, "active": active_title}
 
 
@@ -467,10 +513,13 @@ def rebuild_document(session: SolidWorksSession, force: bool = False) -> dict:
     doc = session.active_doc()
 
     if force:
-        report = compat.invoke_any(doc, [
-            ("ForceRebuild3", (False,)),
-            ("EditRebuild3", ()),
-        ])
+        report = compat.invoke_any(
+            doc,
+            [
+                ("ForceRebuild3", (False,)),
+                ("EditRebuild3", ()),
+            ],
+        )
     else:
         report = compat.invoke_any(doc, [("EditRebuild3", ()), ("EditRebuild", ())])
 
@@ -490,6 +539,7 @@ def rebuild_document(session: SolidWorksSession, force: bool = False) -> dict:
 # ---------------------------------------------------------------------------
 # Export
 # ---------------------------------------------------------------------------
+
 
 def export_document(
     session: SolidWorksSession,
@@ -547,18 +597,17 @@ def export_document(
         extension = EXPORT_FORMATS[fmt]
 
         if fmt in DRAWING_ONLY_FORMATS and kind != "DRAWING":
-            results.append({
-                "format": fmt,
-                "ok": False,
-                "reason": f"{fmt} export requires an active drawing; the active document "
-                          f"is a {kind.lower()}.",
-            })
+            results.append(
+                {
+                    "format": fmt,
+                    "ok": False,
+                    "reason": f"{fmt} export requires an active drawing; the active document "
+                    f"is a {kind.lower()}.",
+                }
+            )
             continue
 
-        target = (
-            os.path.splitext(output_path)[0] + extension if single
-            else base + extension
-        )
+        target = os.path.splitext(output_path)[0] + extension if single else base + extension
 
         errors, warnings = byref_int(), byref_int()
         export_data = nothing()
@@ -570,34 +619,64 @@ def export_document(
                 export_data = data
 
         extension_obj = pm(doc, "Extension", default=None)
-        report = compat.invoke_bool(extension_obj, [
-            ("SaveAs3", (target, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT,
-                         export_data, nothing(), errors, warnings)),
-            ("SaveAs", (target, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT,
-                        export_data, errors, warnings)),
-        ]) if extension_obj is not None else compat.InvocationReport()
+        report = (
+            compat.invoke_bool(
+                extension_obj,
+                [
+                    (
+                        "SaveAs3",
+                        (
+                            target,
+                            enums.SAVE_AS_CURRENT_VERSION,
+                            enums.SAVE_SILENT,
+                            export_data,
+                            nothing(),
+                            errors,
+                            warnings,
+                        ),
+                    ),
+                    (
+                        "SaveAs",
+                        (
+                            target,
+                            enums.SAVE_AS_CURRENT_VERSION,
+                            enums.SAVE_SILENT,
+                            export_data,
+                            errors,
+                            warnings,
+                        ),
+                    ),
+                ],
+            )
+            if extension_obj is not None
+            else compat.InvocationReport()
+        )
 
         if not report.ok:
-            report = compat.invoke_bool(doc, [
-                ("SaveAs4", (target, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT,
-                             errors, warnings)),
-            ])
+            report = compat.invoke_bool(
+                doc,
+                [
+                    ("SaveAs4", (target, enums.SAVE_AS_CURRENT_VERSION, enums.SAVE_SILENT, errors, warnings)),
+                ],
+            )
 
-        results.append({
-            "format": fmt,
-            "ok": bool(report.ok),
-            "path": target if report.ok else None,
-            "reason": None if report.ok
-                      else f"SaveAs reported errors={errors.value}, warnings={warnings.value}",
-            "errors": errors.value,
-        })
+        results.append(
+            {
+                "format": fmt,
+                "ok": bool(report.ok),
+                "path": target if report.ok else None,
+                "reason": None
+                if report.ok
+                else f"SaveAs reported errors={errors.value}, warnings={warnings.value}",
+                "errors": errors.value,
+            }
+        )
 
     succeeded = [r for r in results if r["ok"]]
     if not succeeded:
         raise SolidWorksError(
             "EXPORT_FAILED",
-            "Every requested export failed. "
-            + "; ".join(f"{r['format']}: {r['reason']}" for r in results),
+            "Every requested export failed. " + "; ".join(f"{r['format']}: {r['reason']}" for r in results),
             {"results": results},
         )
 
@@ -645,8 +724,7 @@ def set_configuration(session: SolidWorksSession, name: str) -> dict:
     if active_name != name:
         raise SolidWorksError(
             "CONFIGURATION_ACTIVATE_FAILED",
-            f"Could not activate configuration '{name}' (active configuration is now "
-            f"'{active_name}').",
+            f"Could not activate configuration '{name}' (active configuration is now '{active_name}').",
         )
 
     return {"configuration": name, "available": available}

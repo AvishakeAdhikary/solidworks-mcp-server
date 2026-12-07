@@ -75,7 +75,7 @@ def execute_python(
             "EXECUTION_DISABLED",
             "execute_python is disabled by configuration.",
             hint="Set allow_execute_python to true in the server config to enable it. "
-                 "It grants arbitrary code execution, so leave it off for shared deployments.",
+            "It grants arbitrary code execution, so leave it off for shared deployments.",
         )
 
     if not code or not code.strip():
@@ -158,17 +158,21 @@ def run_macro(
 
     Args:
         file_path: Absolute path to the macro file.
-        module: Module name inside the macro.
+        module: Module name inside the macro; for a ``.swb`` text macro, the file name
+            without the extension.
         procedure: Procedure to call. Defaults to ``main``.
     """
     if not os.path.isfile(file_path):
         raise ToolError("FILE_NOT_FOUND", f"No macro at '{file_path}'.")
 
     error = compat.byref_int()
-    report = compat.invoke_bool(session.app, [
-        ("RunMacro2", (file_path, module, procedure, 0, error)),
-        ("RunMacro", (file_path, module, procedure)),
-    ])
+    report = compat.invoke_bool(
+        session.app,
+        [
+            ("RunMacro2", (file_path, module, procedure, 0, error)),
+            ("RunMacro", (file_path, module, procedure)),
+        ],
+    )
 
     if not report.ok:
         raise ToolError(

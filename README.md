@@ -1,13 +1,52 @@
 # SolidWorks MCP Server
 
+[![CI](https://github.com/AvishakeAdhikary/solidworks-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/AvishakeAdhikary/solidworks-mcp-server/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/AvishakeAdhikary/solidworks-mcp-server)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+![SolidWorks 2018-2027](https://img.shields.io/badge/SolidWorks-2018--2027-red)
+[![MCP](https://img.shields.io/badge/MCP-server-6f42c1)](https://modelcontextprotocol.io)
+[![Last commit](https://img.shields.io/github/last-commit/AvishakeAdhikary/solidworks-mcp-server)](https://github.com/AvishakeAdhikary/solidworks-mcp-server/commits/main)
+
 Drive SolidWorks from an MCP client (Claude Code, Claude Desktop, any MCP host) through
 its COM API. **Pure Python — no `SolidWorks.Interop.*` assemblies, no .NET service, no
-generated type-library cache.** One install drives SolidWorks **2018 through 2026** —
-**directly verified, tool by tool, against a live SolidWorks 2023 install**; every other
-supported year runs on the same code path and is checked automatically at connect time
-(see [Version support](#version-support)).
+generated type-library cache.** One install drives SolidWorks **2018 through 2027**.
+The original tools are **directly verified, tool by tool, against a live SolidWorks 2023
+install**. Every other supported year runs on the same code path and is checked
+automatically at connect time (see [Version support](#version-support)).
 
-41 tools covering parts, assemblies, drawings, sheet metal, analysis and export.
+50 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
+
+* a validated YAML **CAD plan language** that builds a whole part in one call
+  ([docs/dsl.md](docs/dsl.md));
+* **Skills over MCP** workflows for part design, assemblies, manufacturing review,
+  drawing release, quality validation, and CAD administration
+  ([docs/agent-workflows.md](docs/agent-workflows.md));
+* mechanical mates, exploded views, appearances, scenes, decals, PhotoView 360 rendering and
+  add-in loading.
+
+The tools are **live-verified on SolidWorks 2023 SP5**. Where SolidWorks 2023 itself does not
+do what the API documents (double hems, tab and slot, a hinge's angle limits) the tool reports
+`UNSUPPORTED_CAPABILITY` instead of claiming success; PhotoView 360 rendering could not be run on
+the test machine. Details in [docs/capability-matrix.md](docs/capability-matrix.md) and the
+[live test report](docs/live-test-report.md).
+
+## Demo
+
+A separate Claude Code session builds a mounting bracket with this server, one tool call per
+step (left), and the same build seen in SolidWorks (right): plate, centre hole, corner fillets,
+a chamfer, steel and a colour.
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/media/claude-session.gif" alt="Claude Code calling the solidworks MCP tools to build a bracket" width="380">
+    </td>
+    <td align="center">
+      <img src="docs/media/solidworks-build.gif" alt="SolidWorks 2023 building the bracket step by step" width="440">
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -66,11 +105,14 @@ written against.
 list and returns the first attempt that actually produces a result:
 
 ```python
-report = compat.invoke_first(manager, [
-    ("FeatureExtrusion3", args_23),   # SolidWorks 2014+
-    ("FeatureExtrusion2", args_23),   # older, parameter added mid-generation
-    ("FeatureExtrusion2", args_20),   # older still
-])
+report = compat.invoke_first(
+    manager,
+    [
+        ("FeatureExtrusion3", args_23),  # SolidWorks 2014+
+        ("FeatureExtrusion2", args_23),  # older, parameter added mid-generation
+        ("FeatureExtrusion2", args_20),  # older still
+    ],
+)
 ```
 
 Older releases do not expose the newer method and fall through; a mid-generation
@@ -93,7 +135,7 @@ builds and *methods* on others. Both reference projects hit this and scattered a
 `try/except` pairs across every call site. Here it is one helper:
 
 ```python
-compat.pm(doc, "GetTitle")          # works either way
+compat.pm(doc, "GetTitle")  # works either way
 compat.pm(feature, "IsSuppressed", default=False)
 ```
 
@@ -116,7 +158,7 @@ an unrelated preference is worse than not applying the optimisation.
 ## Version support
 
 This server has been directly, tool-by-tool tested against a live **SolidWorks 2023**
-install. It also runs on every year from **2018 to 2026** without code changes, because
+install. It also runs on every year from **2018 to 2027** without code changes, because
 the COM interfaces it calls have been stable across that whole range and — per the enum
 mechanism above — every constant is re-read from *that install's own* `swconst.tlb` at
 connect time rather than assumed from a build-time guess. A different version whose
@@ -137,8 +179,10 @@ Only `verified` and `compatible` are silent; `degraded` and `unsupported` add a
 decision logic lives in [`enums.version_support`](src/solidworks_mcp/com/enums.py) and
 is unit-tested directly (`TestVersionSupport` in `tests/test_offline.py`).
 
-To mark a new year as directly tested after running the tool suite against it, add it to
-`enums.VERIFIED_VERSIONS`.
+To mark a new year as directly tested, run the live suite against it
+(`SOLIDWORKS_MCP_LIVE=1 uv run pytest -m live`), then add the year to
+`enums.VERIFIED_VERSIONS`. The API changes reviewed across 2018–2027, and the fixes made for
+them, are in [docs/version-compatibility.md](docs/version-compatibility.md).
 
 ---
 
@@ -180,44 +224,45 @@ analyze_model(analysis_type="edges", axis=[0, 0, 1])     # only edges along Z
 
 ## Install
 
-Requires Windows, Python 3.10+, and a local SolidWorks installation.
+Requires Windows, Python 3.10+, a local SolidWorks installation and
+[uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone <this-repo> C:/solidworks-mcp
+git clone https://github.com/AvishakeAdhikary/solidworks-mcp-server.git C:/solidworks-mcp
 cd C:/solidworks-mcp
-pip install -e .
+uv sync
 ```
 
-Register it with your MCP client:
-
-```json
-{
-  "mcpServers": {
-    "solidworks": {
-      "command": "solidworks-mcp"
-    }
-  }
-}
-```
-
-Or point at the checkout without installing:
-
-```json
-{
-  "mcpServers": {
-    "solidworks": {
-      "command": "python",
-      "args": ["C:/solidworks-mcp/run_server.py"]
-    }
-  }
-}
-```
-
-Verify:
+Register it with Claude Code:
 
 ```bash
-python -c "import sys; sys.path.insert(0,'src'); from solidworks_mcp.server import mcp; print('ok')"
+claude mcp add solidworks -- uv run --directory C:/solidworks-mcp solidworks-mcp
 ```
+
+Or with any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "solidworks": {
+      "command": "uv",
+      "args": ["run", "--directory", "C:/solidworks-mcp", "solidworks-mcp"]
+    }
+  }
+}
+```
+
+Verify (works without SolidWorks):
+
+```bash
+uv run python -c "import asyncio; from solidworks_mcp.server import mcp; print(len(asyncio.run(mcp.list_tools())), 'tools')"
+```
+
+The server uses the MCP Python SDK 2.x extension API. Skills are discoverable by
+hosts that support Skills over MCP; other clients can continue to use the tools
+and server instructions. The bundled role-specific workflows are summarized in
+[docs/agent-workflows.md](docs/agent-workflows.md).
+`pip install -e .` still works if you prefer it; `uv.lock` records resolved versions.
 
 ---
 
@@ -239,6 +284,9 @@ error, not a silent fallback to millimetres — a typo should not become wrong g
 ---
 
 ## Tools
+
+The full generated reference, with every parameter, type and default, is
+[docs/tools.md](docs/tools.md). New tools and modes are marked *(live-verified on 2023)* or with what was not verified.
 
 ### Connection
 | Tool | Purpose |
@@ -282,12 +330,26 @@ error, not a silent fallback to millimetres — a typo should not become wrong g
 | `create_pattern` | linear, circular, mirror. |
 | `set_material` | Assign a library material. |
 | `modify_dimension` | Drive a named dimension. Reads the effective value back and flags clamping. |
-| `edit_feature` | suppress, unsuppress, delete, rename, rollback_to, rollback_end. |
+| `edit_feature` | suppress, unsuppress, delete, rename, rollback_to, rollback_end; *(live-verified on 2023)* `inspect` and `modify` of a feature's definition (sheet-metal features, mates). Finds mates inside the MateGroup. |
 
 ### Sheet metal
-`sheet_metal_feature` — `base_flange`, `edge_flange`, `edge_flange_sketch` /
-`edge_flange_finish` (the two-step custom-profile flow), `sketched_bend`,
-`flat_pattern`, `fold`.
+One tool, `sheet_metal_feature`, selected by `feature_type`:
+
+| `feature_type` | Purpose |
+|---|---|
+| `base_flange` | Sheet-metal part from a closed sketch, with thickness, bend radius and K-factor. |
+| `edge_flange` | Flange on an edge (by index): length, angle, bend position. |
+| `edge_flange_sketch` / `edge_flange_finish` | Two-step custom-profile flange: generate the profile sketch, draw into it, finish. |
+| `sketched_bend` | Bend along the line(s) in the active sketch, about a fixed face. |
+| `flat_pattern` / `fold` | Unfold and re-fold all bends. |
+| `hem` | *(live-verified on 2023)* open, closed, tear_drop, rolled; inside or outside. A `double` hem is not created by 2023 and returns `UNSUPPORTED_CAPABILITY`. |
+| `miter_flange` | *(live-verified on 2023)* Flange from an open profile along `edge_indices`. |
+| `swept_flange` | *(live-verified on 2023)* Profile swept along path edges (2021+). |
+| `tab_and_slot` | Tabs on an edge, slots in a face (2019+). On 2023 the API does not accept the tab edge, so it returns `UNSUPPORTED_CAPABILITY`. |
+| `forming_tool` | *(live-verified on 2023)* Place a forming tool (dimple, louver...) on a face. |
+| `vent` | `UNSUPPORTED_CAPABILITY`: the API has no vent method. |
+
+See [docs/sheet-metal.md](docs/sheet-metal.md).
 
 ### Drawings
 | Tool | Purpose |
@@ -300,22 +362,47 @@ error, not a silent fallback to millimetres — a typo should not become wrong g
 | Tool | Purpose |
 |---|---|
 | `insert_component` | Insert with position or a full 13-number transform; explicit fixed state. |
-| `add_mate` | Index-based mating. Returns both components' resulting transforms. |
-| `analyze_assembly` | components, components_flat, mates, faces, edges. |
+| `add_mate` | Index-based mating. Returns both components' resulting transforms. *(live-verified on 2023)* gear, cam, slot, hinge, rack_pinion, screw, universal_joint, profile_center and linear_coupler through `CreateMateData`, with `entities` and `options`; rack and pinion, universal joint and linear coupler were driven and their motion measured. |
+| `analyze_assembly` | components, components_flat, mates, faces, edges; *(live-verified on 2023)* `mate_diagnostics`. |
+| `exploded_view` | *(live-verified on 2023)* create, list, inspect, add/modify/delete step, delete, show, collapse. |
 | `save_body_as_part` | Extract one body of a multibody part — the missing half of flattened-assembly reconstruction. |
 
 ### Analysis
 | Tool | Purpose |
 |---|---|
-| `analyze_model` | summary, mass_properties, geometry, bodies, faces, edges, features, sketch, configurations. |
+| `analyze_model` | summary, mass_properties, geometry, bodies, faces, edges, features, sketch, configurations. *(live-verified on 2023)* `select` returns only the faces or edges matching a semantic selector, or an explicit ambiguity error. |
 | `get_selection` | What the user has selected, mapped to stable indices. |
 | `compare_documents` | Objective two-document diff with a pass/fail verdict. |
 
 ### Scripting
 | Tool | Purpose |
 |---|---|
-| `execute_python` | Arbitrary Python against live COM, on the STA thread, with the server's own helpers in scope. |
-| `run_macro` | Run an existing `.swp` / `.swb` / `.dll` macro. |
+| `execute_python` | Advanced escape hatch for API gaps or custom queries; prefer the DSL for supported multi-step work. |
+| `run_macro` | Run an existing `.swp` / `.swb` / `.dll` macro. *(live-verified on 2023 with a `.swb`)* |
+
+### CAD plans *(live-verified on 2023)*
+| Tool | Purpose |
+|---|---|
+| `inspect_cad_plan` | Validate a YAML/JSON plan without touching SolidWorks: order, dependencies, errors. |
+| `execute_cad_plan` | Build the plan in one call: checkpoints, partial-failure reporting, resume, verification. |
+
+### Rendering *(appearance, scene and decals live-verified on 2023)*
+| Tool | Purpose |
+|---|---|
+| `appearance` | Colour or `.p2m` appearance on a face, feature, body, part or component; read, remove, copy/paste. Every change is read back. |
+| `scene` | Scene background and floor, lights, cameras (position checked by read-back), display states. |
+| `decal` | Create, list, read, update and delete decals. Create calls `IRenderMaterial` through its vtable, which late-bound pywin32 cannot reach. |
+| `render` | PhotoView 360 settings, preview, final render as a background job. PhotoView 360 ends with 2023 SP5; not run on the test machine, which does not have it. |
+
+See [docs/rendering.md](docs/rendering.md).
+
+### Add-ins *(live-verified on 2023)*
+| Tool | Purpose |
+|---|---|
+| `add_addin` | Load a registered add-in by GUID, title or DLL path. |
+| `remove_addin` | Unload it. Unregistering or changing startup returns `REQUIRES_USER_ACTION`; the registry is never written. |
+
+See [docs/addins.md](docs/addins.md).
 
 ---
 
@@ -392,6 +479,31 @@ annotate_drawing(action="center_marks")
 export_document(formats=["PDF", "DWG"], output_path="C:/parts/bracket")
 ```
 
+### The same part as a CAD plan
+
+```yaml
+version: 1
+document: {type: part, mode: new}
+units: mm
+parameters: {width: 80, depth: 60, thickness: 10}
+features:
+  - {id: plate_sketch, op: sketch, plane: front,
+     entities: [{type: rectangle, x1: 0, y1: 0, x2: $width, y2: $depth}]}
+  - {id: plate, op: extrude, profile: plate_sketch, depth: $thickness}
+  - {id: holes_sketch, op: sketch, on: {of: plate, select: front},
+     entities: [{type: circle, cx: 20, cy: 20, radius: 4}, {type: circle, cx: 60, cy: 40, radius: 4}]}
+  - {id: holes, op: cut, profile: holes_sketch, through_all: true}
+  - {id: corners, op: fillet, radius: 5, edges: {of: plate, type: straight, direction: z, count: all}}
+  - {id: alloy, op: material, material: "1060 Alloy"}
+```
+
+`inspect_cad_plan(plan)` checks the plan without SolidWorks. `execute_cad_plan(plan)` builds it in
+one call, selecting faces and edges by meaning instead of index. Features are renamed to their
+`id`. If a step fails, the result says which; nothing is rolled back, and
+`resume_from=execution_id` continues after the fix. More in [docs/dsl.md](docs/dsl.md) and
+`examples/plans/`. For the token cost compared with individual calls, see
+[benchmarks/README.md](benchmarks/README.md).
+
 ---
 
 ## Configuration
@@ -410,6 +522,7 @@ Defaults are sensible; override via `SOLIDWORKS_*` environment variables or a
 | `allow_execute_python` | `SOLIDWORKS_ALLOW_EXEC` | `true` | **Set false for shared deployments** — it grants arbitrary code execution. |
 | `max_entities` | `SOLIDWORKS_MAX_ENTITIES` | `2000` | Caps face/edge dumps. |
 | `log_level` | `SOLIDWORKS_LOG_LEVEL` | `INFO` | |
+| `state_dir` | `SOLIDWORKS_MCP_STATE_DIR` | `%LOCALAPPDATA%\solidworks-mcp\executions` | CAD-plan checkpoints. |
 
 Logging goes to a rotating file only — stdout is the MCP transport and must stay clean.
 
@@ -417,30 +530,49 @@ Logging goes to a rotating file only — stdout is the MCP transport and must st
 
 ## Development
 
+Everything except the live suite runs without SolidWorks, on Windows, Linux or macOS. COM
+imports (`pythoncom`, `win32com`, `winreg`) are lazy, and `tests/fakes/` provides fake
+SolidWorks objects with real box geometry and failure injection.
+
 ```bash
-pip install -e ".[dev]"
-python -m pytest tests/ -q      # 126 offline tests, no SolidWorks needed
-python -m ruff check src/ tests/
+uv sync                                   # runtime + dev group (pytest, ruff)
+uv run pytest                             # offline suite; live tests are skipped
+uv run ruff check .
+uv run ruff format --check .
+uv run python scripts/gen_tool_docs.py    # regenerate docs/tools.md after changing a tool
 ```
 
-The offline suite covers unit conversion, the result envelope, argument coercion, the
-enum tables and the compatibility layer's dispatch logic — the last exercised against
-fake COM objects that reproduce the real failure modes: a property where a method was
-expected, an arity mismatch, a null return, a cyclic feature tree.
+* **Tests.** Markers `windows`, `solidworks`, `photoview`, `sw_license` and `live` skip
+  automatically when that environment is missing. `live` also needs `SOLIDWORKS_MCP_LIVE=1`,
+  so an open SolidWorks session is never driven by accident:
+
+  ```bash
+  set SOLIDWORKS_MCP_LIVE=1
+  uv run pytest -m live -v
+  ```
+
+  A test fails if `docs/tools.md` is stale, if an original tool's name or required arguments
+  change, or if a module imports COM at import time.
+* **Ruff.** Configured in `pyproject.toml`:
+  * rules `E F W I UP B SIM C4 C90 PIE PT RUF100`;
+  * complexity limit 15;
+  * the few pre-existing, live-verified functions over the limit carry a commented
+    `noqa: C901`.
+* **CI** (`.github/workflows/ci.yml`): Ubuntu and Windows × Python 3.10 and 3.12, running
+  `uv sync --locked`, ruff check, ruff format check and pytest. No job needs SolidWorks.
+* **Benchmarks.** `benchmarks/` holds the token comparison and a live timing runner
+  (`uv sync --group bench`).
 
 ```
 src/solidworks_mcp/
 ├── server.py            MCP tool definitions and dispatch
 ├── config.py            Settings resolution
-├── com/
-│   ├── connection.py    STA thread, connection, capability probing
-│   ├── compat.py        Property-vs-method, arity-tolerant invocation, tree walks
-│   ├── selection.py     Index-based selection, topology enumeration, geometry readers
-│   ├── constants.py     Enum values read from the install's type library
-│   ├── enums.py         Hand-maintained constant fallbacks
-│   └── finder.py        Installation and template discovery
-├── ops/                 documents, sketches, features, sheetmetal, drawings,
-│                        assemblies, analysis, scripting
+├── com/                 STA thread, compat layer, selection, constants, enums, finder
+├── ops/                 documents, sketches, features, sheetmetal, drawings, assemblies,
+│                        mates, exploded, rendering, addins, definitions, analysis, scripting
+├── dsl/                 CAD plan parser, schema, expressions, normalizer, IR, planner,
+│                        selectors, registry, compiler
+├── execution/           runner, checkpoints, reconcile (resume), verifier, selector resolution
 └── util/                units, result envelope
 ```
 
@@ -465,11 +597,21 @@ src/solidworks_mcp/
   reference entity is not wired, so `count2` may not take effect on all builds. Compose
   a grid as a pattern of a pattern instead.
 - Live COM behaviour has been directly exercised only against SolidWorks 2023; other
-  supported years (2018-2026) rely on stable COM interfaces plus runtime constant
+  supported years (2018-2027) rely on stable COM interfaces plus runtime constant
   verification rather than direct testing. The compatibility layer is designed to
   degrade with a clear diagnostic rather than silently — see
   [Version support](#version-support) and `get_solidworks_info`'s `version_support` field.
+- **SolidWorks 2023 does not do everything its API documents.** A double hem is not created,
+  tab and slot does not accept its tab edge, and a hinge mate keeps a 30° angle whatever is
+  set. These return `UNSUPPORTED_CAPABILITY` (the hinge is removed rather than left wrong).
+  PhotoView 360 rendering was not run (not installed on the test machine). See
+  [docs/capability-matrix.md](docs/capability-matrix.md).
+- **No API exists** for creating vents, for path mates through `CreateMateData`, for
+  deleting an empty exploded view, or for setting a camera's field of view. These return
+  `UNSUPPORTED_CAPABILITY` or say what remains.
+- **PhotoView 360 ended with SolidWorks 2023 SP5.** On 2024+ `render` reports
+  `UNSUPPORTED_CAPABILITY`.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

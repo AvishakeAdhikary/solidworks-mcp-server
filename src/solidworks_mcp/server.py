@@ -30,33 +30,41 @@ Assemblies              ``insert_component``, ``add_mate``, ``analyze_assembly``
 Analysis                ``analyze_model``, ``analyze_drawing``, ``get_selection``,
                         ``compare_documents``
 Scripting               ``execute_python``, ``run_macro``
+CAD plans               ``inspect_cad_plan``, ``execute_cad_plan``
 ======================  ==========================================================
 """
 
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import logging.handlers
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
+from . import dsl
 from .com import constants as swconst
 from .com.connection import SolidWorksSession
 from .config import load_config
+from .execution import CheckpointStore, Runner
 from .ops import (
+    addins,
     analysis,
     assemblies,
     documents,
     drawings,
+    exploded,
     features,
+    rendering,
     scripting,
     sheetmetal,
     sketches,
 )
+from .skills import SkillsCatalogExtension, register_skill_resources
 from .util import result as R
 from .util import units
 
@@ -65,12 +73,14 @@ logger = logging.getLogger("solidworks_mcp")
 CONFIG = load_config()
 SESSION = SolidWorksSession(CONFIG)
 CONVERTER = units.UnitConverter(CONFIG.default_unit)
+CHECKPOINTS = CheckpointStore(CONFIG.state_dir or None)
+RUNNER = Runner(SESSION, CHECKPOINTS)
 
-mcp = FastMCP(
+mcp = MCPServer(
     "solidworks",
     instructions=(
         "Drives SolidWorks on this machine through its COM API. Works with SolidWorks "
-        "2018 through 2026.\n\n"
+        "2018 through 2027 (live-verified on 2023).\n\n"
         "Typical part workflow: new_document -> create_sketch -> add_sketch_entities -> "
         "extrude_feature -> add_edge_feature -> save_document.\n\n"
         "Selecting geometry: prefer INDICES over coordinates. Run "
@@ -80,10 +90,22 @@ mcp = FastMCP(
         "geometry in the SolidWorks window, get_selection maps their click to the same indices.\n\n"
         "Units: lengths default to millimetres and every tool takes an optional `unit`. Angles "
         "are always in degrees. Analysis results report SI values alongside display units.\n\n"
+        "Multi-step parts: write a YAML plan and send it to execute_cad_plan in one call "
+        "(check it first with inspect_cad_plan, which never touches SolidWorks). Faces and "
+        "edges can be selected by meaning, e.g. on: {of: base, select: top}.\n\n"
+        "Prefer execute_cad_plan for multi-step work expressible in the CAD DSL. Use "
+        "execute_python only as an escape hatch for API operations or queries not covered "
+        "by the tools or DSL; it executes arbitrary Python with server-process privileges "
+        "and has no plan checkpoints or resume support.\n\n"
+        "Workflow skills are available for part design, assembly integration, drawing "
+        "release, manufacturing review, quality validation, and CAD administration. "
+        "Load a relevant skill when the host supports Skills over MCP.\n\n"
         "Every tool returns JSON with an `ok` flag; failures carry `error.code` and an "
         "`error.hint` naming the next action."
     ),
+    extensions=[SkillsCatalogExtension()],
 )
+register_skill_resources(mcp)
 
 
 def _configure_logging() -> None:
@@ -102,9 +124,7 @@ def _configure_logging() -> None:
         handler = logging.handlers.RotatingFileHandler(
             path, maxBytes=4_000_000, backupCount=3, encoding="utf-8"
         )
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
-        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
         root.addHandler(handler)
     except OSError:
         root.addHandler(logging.NullHandler())
@@ -134,8 +154,7 @@ def tool(operation: str, *, needs_connection: bool = True) -> Callable:
 
                 message, data = SESSION.com.call(run)
                 state = (
-                    SESSION.com.call(documents.doc_state, SESSION, timeout=30.0)
-                    if needs_connection else None
+                    SESSION.com.call(documents.doc_state, SESSION, timeout=30.0) if needs_connection else None
                 )
                 return R.ok(operation, message, data, state)
             except BaseException as exc:  # noqa: BLE001 - every failure is reported
@@ -149,6 +168,7 @@ def tool(operation: str, *, needs_connection: bool = True) -> Callable:
 # ===========================================================================
 # Connection and system
 # ===========================================================================
+
 
 @mcp.tool()
 def connect_solidworks(launch: bool = True) -> str:
@@ -166,20 +186,32 @@ def connect_solidworks(launch: bool = True) -> str:
         capabilities = SESSION.capabilities()
         supported = sum(1 for value in capabilities.values() if value)
         version_support = info.get("version_support", {})
-        message = (
-            f"Connected to SolidWorks {info['version_year'] or info['revision']}"
-            + (" (launched it)" if info["launched"] else " (already running)")
+        message = f"Connected to SolidWorks {info['version_year'] or info['revision']}" + (
+            " (launched it)" if info["launched"] else " (already running)"
         )
         if version_support.get("level") not in ("verified", "compatible"):
             message += f" -- WARNING: {version_support.get('message')}"
         return R.ok(
             "connect_solidworks",
             message,
-            {**info, "capabilities": capabilities,
-             "capability_summary": f"{supported}/{len(capabilities)} probed APIs available"},
+            {
+                **info,
+                "capabilities": capabilities,
+                "capability_summary": f"{supported}/{len(capabilities)} probed APIs available",
+            },
         )
     except BaseException as exc:  # noqa: BLE001
         return R.from_exception("connect_solidworks", exc)
+
+
+def _addin_listing() -> list[dict] | dict:
+    """Registered add-ins (read-only registry), with loaded state when connected."""
+    try:
+        if SESSION.app is None:
+            return addins.list_addins(None)
+        return SESSION.com.call(addins.list_addins, SESSION, timeout=15.0)
+    except BaseException as exc:  # noqa: BLE001 - informational only
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 @mcp.tool()
@@ -201,6 +233,9 @@ def get_solidworks_info() -> str:
     (untested but its own type library confirmed every constant this server uses),
     ``"degraded"`` (recognized but constants could not be verified -- real risk of
     wrong values), or ``"unsupported"`` (an unrecognized SolidWorks release entirely).
+
+    ``data.addins`` lists the registered add-ins (title, GUID, DLL, load-at-startup
+    from the registry, read-only) and whether each is loaded now.
     """
     try:
         info = SESSION.info()
@@ -214,7 +249,12 @@ def get_solidworks_info() -> str:
         return R.ok(
             "get_solidworks_info",
             message,
-            {**info, "constants": swconst.diagnostics(), "config": CONFIG.to_dict()},
+            {
+                **info,
+                "constants": swconst.diagnostics(),
+                "config": CONFIG.to_dict(),
+                "addins": _addin_listing(),
+            },
         )
     except BaseException as exc:  # noqa: BLE001
         return R.from_exception("get_solidworks_info", exc)
@@ -238,8 +278,7 @@ def set_units(unit: str) -> str:
         return R.ok(
             "set_units",
             f"Default length unit is now {resolved.value}.",
-            {"unit": resolved.value,
-             "note": "Angles are always in degrees, regardless of this setting."},
+            {"unit": resolved.value, "note": "Angles are always in degrees, regardless of this setting."},
         )
     except BaseException as exc:  # noqa: BLE001
         return R.from_exception("set_units", exc)
@@ -248,6 +287,7 @@ def set_units(unit: str) -> str:
 # ===========================================================================
 # Documents
 # ===========================================================================
+
 
 @mcp.tool()
 def new_document(
@@ -347,8 +387,7 @@ def close_document(save: bool = False, close_all: bool = False) -> str:
     def run() -> tuple[str, dict]:
         data = documents.close_document(SESSION, save, close_all)
         return (
-            "Closed all documents."
-            if close_all else f"Closed '{data['closed']}'.",
+            "Closed all documents." if close_all else f"Closed '{data['closed']}'.",
             data,
         )
 
@@ -422,8 +461,7 @@ def export_document(formats: Any, output_path: str) -> str:
 
     @tool("export_document")
     def run() -> tuple[str, dict]:
-        requested = formats if isinstance(formats, str) else R.parse_json_arg(
-            formats, "formats", list)
+        requested = formats if isinstance(formats, str) else R.parse_json_arg(formats, "formats", list)
         data = documents.export_document(SESSION, requested, output_path)
         return f"Exported {data['exported']}/{data['requested']} format(s).", data
 
@@ -453,6 +491,7 @@ def set_configuration(name: str) -> str:
 # ===========================================================================
 # Sketching
 # ===========================================================================
+
 
 @mcp.tool()
 def create_sketch(
@@ -513,8 +552,7 @@ def exit_sketch() -> str:
     def run() -> tuple[str, dict]:
         data = sketches.exit_sketch(SESSION)
         return (
-            f"Closed sketch '{data['sketch']}'." if data["was_open"]
-            else "No sketch was open.",
+            f"Closed sketch '{data['sketch']}'." if data["was_open"] else "No sketch was open.",
             data,
         )
 
@@ -649,6 +687,7 @@ def add_sketch_dimension(
 # Features
 # ===========================================================================
 
+
 @mcp.tool()
 def extrude_feature(
     feature_type: str = "boss",
@@ -699,12 +738,23 @@ def extrude_feature(
         axis_values = R.parse_json_arg(axis, "axis", list) if axis else None
         profile_names = R.parse_json_arg(profiles, "profiles", list) if profiles else None
         data = features.extrude_feature(
-            SESSION, feature_type, depth,
-            angle=angle, axis=axis_values, path_sketch=path_sketch, profiles=profile_names,
-            reverse=reverse, through_all=through_all, mid_plane=mid_plane,
-            up_to_face_index=up_to_face_index, draft_angle=draft_angle,
-            draft_outward=draft_outward, thickness=thickness, merge_result=merge_result,
-            unit=unit, converter=CONVERTER,
+            SESSION,
+            feature_type,
+            depth,
+            angle=angle,
+            axis=axis_values,
+            path_sketch=path_sketch,
+            profiles=profile_names,
+            reverse=reverse,
+            through_all=through_all,
+            mid_plane=mid_plane,
+            up_to_face_index=up_to_face_index,
+            draft_angle=draft_angle,
+            draft_outward=draft_outward,
+            thickness=thickness,
+            merge_result=merge_result,
+            unit=unit,
+            converter=CONVERTER,
         )
         body = data["body"]
         return (
@@ -755,15 +805,19 @@ def add_edge_feature(
     @tool("add_edge_feature")
     def run() -> tuple[str, dict]:
         data = features.add_edge_feature(
-            SESSION, feature_type, size,
-            edge_indices=R.parse_json_arg(edge_indices, "edge_indices", list)
-            if edge_indices else None,
-            edge_points=R.parse_json_arg(edge_points, "edge_points", list)
-            if edge_points else None,
-            face_indices=R.parse_json_arg(face_indices, "face_indices", list)
-            if face_indices else None,
-            chamfer_type=chamfer_type, angle=angle, distance2=distance2, flip=flip,
-            propagate=propagate, unit=unit, converter=CONVERTER,
+            SESSION,
+            feature_type,
+            size,
+            edge_indices=R.parse_json_arg(edge_indices, "edge_indices", list) if edge_indices else None,
+            edge_points=R.parse_json_arg(edge_points, "edge_points", list) if edge_points else None,
+            face_indices=R.parse_json_arg(face_indices, "face_indices", list) if face_indices else None,
+            chamfer_type=chamfer_type,
+            angle=angle,
+            distance2=distance2,
+            flip=flip,
+            propagate=propagate,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Created {data['feature']} on {data['selected']}.", data
 
@@ -800,9 +854,15 @@ def create_rib(
     @tool("create_rib")
     def run() -> tuple[str, dict]:
         data = features.create_rib(
-            SESSION, thickness, two_sided=two_sided, reverse_thickness=reverse_thickness,
-            reverse_material=reverse_material, normal_to_sketch=normal_to_sketch,
-            draft_angle=draft_angle, unit=unit, converter=CONVERTER,
+            SESSION,
+            thickness,
+            two_sided=two_sided,
+            reverse_thickness=reverse_thickness,
+            reverse_material=reverse_material,
+            normal_to_sketch=normal_to_sketch,
+            draft_angle=draft_angle,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Created rib {data['feature']}.", data
 
@@ -830,10 +890,12 @@ def create_shell(
     @tool("create_shell")
     def run() -> tuple[str, dict]:
         data = features.create_shell(
-            SESSION, thickness,
-            face_indices=R.parse_json_arg(face_indices, "face_indices", list)
-            if face_indices else None,
-            outward=outward, unit=unit, converter=CONVERTER,
+            SESSION,
+            thickness,
+            face_indices=R.parse_json_arg(face_indices, "face_indices", list) if face_indices else None,
+            outward=outward,
+            unit=unit,
+            converter=CONVERTER,
         )
         return (
             f"Created {data['feature']} ({data['faces_removed']} face(s) removed).",
@@ -869,8 +931,14 @@ def create_hole(
     @tool("create_hole")
     def run() -> tuple[str, dict]:
         data = features.create_hole(
-            SESSION, face_index, R.parse_json_arg(position, "position", list), diameter,
-            depth=depth, through_all=through_all, unit=unit, converter=CONVERTER,
+            SESSION,
+            face_index,
+            R.parse_json_arg(position, "position", list),
+            diameter,
+            depth=depth,
+            through_all=through_all,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Created {data['feature']}.", data
 
@@ -915,11 +983,18 @@ def add_reference_geometry(
     @tool("add_reference_geometry")
     def run() -> tuple[str, dict]:
         data = features.add_reference_geometry(
-            SESSION, geometry_type, base_plane=base_plane, offset=offset,
-            entity1=entity1, entity1_type=entity1_type,
-            entity2=entity2, entity2_type=entity2_type,
+            SESSION,
+            geometry_type,
+            base_plane=base_plane,
+            offset=offset,
+            entity1=entity1,
+            entity1_type=entity1_type,
+            entity2=entity2,
+            entity2_type=entity2_type,
             point=R.parse_json_arg(point, "point", list) if point else None,
-            hide=hide, unit=unit, converter=CONVERTER,
+            hide=hide,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Created {data['geometry_type']} '{data['feature']}'.", data
 
@@ -970,10 +1045,22 @@ def create_pattern(
     def run() -> tuple[str, dict]:
         names = R.parse_json_arg(features_list, "features_list", list)
         data = features.create_pattern(
-            SESSION, pattern_type, features=names, count=count, spacing=spacing,
-            direction=direction, flip=flip, count2=count2, spacing2=spacing2,
-            axis=axis, angle=angle, equal_spacing=equal_spacing, plane=plane,
-            geometry_pattern=geometry_pattern, unit=unit, converter=CONVERTER,
+            SESSION,
+            pattern_type,
+            features=names,
+            count=count,
+            spacing=spacing,
+            direction=direction,
+            flip=flip,
+            count2=count2,
+            spacing2=spacing2,
+            axis=axis,
+            angle=angle,
+            equal_spacing=equal_spacing,
+            plane=plane,
+            geometry_pattern=geometry_pattern,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Created {data['pattern_type']} pattern {data['feature']}.", data
 
@@ -1043,23 +1130,39 @@ def edit_feature(
     action: str,
     feature: str | None = None,
     new_name: str | None = None,
+    parameters: Any = None,
+    unit: str | None = None,
 ) -> str:
-    """Suppress, unsuppress, delete or rename a feature, or move the rollback bar.
+    """Suppress, unsuppress, delete, rename, inspect or modify a feature, or move the
+    rollback bar. Works on mates too (they live inside the MateGroup).
 
     Suppress, delete and rollback all change topology, so face and edge indices
     captured earlier will point elsewhere -- re-run ``analyze_model`` afterwards.
 
     Args:
         action: ``suppress``, ``unsuppress``, ``delete``, ``rename``,
-            ``rollback_to`` (roll the bar to just before ``feature``), or
-            ``rollback_end``.
+            ``rollback_to`` (roll the bar to just before ``feature``),
+            ``rollback_end``, ``inspect`` (state, error and typed parameters), or
+            ``modify`` (change ``parameters`` through the feature definition).
         feature: Exact feature-tree name. Not needed for ``rollback_end``.
         new_name: Required for ``rename``.
+        parameters: ``modify`` only. An object of the names ``inspect`` reports,
+            e.g. ``{"length": 6}`` for a hem or ``{"ratio_numerator": 2}`` for a
+            gear mate. Lengths in ``unit``, angles in degrees.
+        unit: Unit for length parameters.
     """
 
     @tool("edit_feature")
     def run() -> tuple[str, dict]:
-        data = features.edit_feature(SESSION, action, feature=feature, new_name=new_name)
+        data = features.edit_feature(
+            SESSION,
+            action,
+            feature=feature,
+            new_name=new_name,
+            parameters=R.parse_json_arg(parameters, "parameters", dict) if parameters else None,
+            unit=unit,
+            converter=CONVERTER,
+        )
         return f"{data['action']} applied to '{feature or 'tree'}'.", data
 
     return run()
@@ -1068,6 +1171,7 @@ def edit_feature(
 # ===========================================================================
 # Sheet metal
 # ===========================================================================
+
 
 @mcp.tool()
 def sheet_metal_feature(
@@ -1087,6 +1191,8 @@ def sheet_metal_feature(
     fixed_face_index: int | None = None,
     fixed_point: Any = None,
     clear_profile: bool = True,
+    edge_indices: Any = None,
+    options: Any = None,
     unit: str | None = None,
 ) -> str:
     """Create or modify sheet-metal geometry.
@@ -1105,6 +1211,26 @@ def sheet_metal_feature(
               Needs the fixed face.
             * ``flat_pattern`` -- unfold all bends.
             * ``fold`` -- re-fold.
+            * ``hem`` -- hem ``edge_indices``. ``options``: type (open, closed,
+              tear_drop, rolled, double), position (inside, outside), reverse,
+              length, gap, angle, radius, miter_gap. A double hem that SolidWorks
+              does not create (2023) returns ``UNSUPPORTED_CAPABILITY``.
+            * ``miter_flange`` -- flange from an open profile sketch (the open
+              sketch, or ``options.sketch``) along ``edge_indices``. ``options``:
+              sketch, gap, trim_side_bends, start_offset, end_offset.
+            * ``swept_flange`` -- sweep a profile sketch along the path edges
+              ``edge_indices`` (2021+). ``options``: sketch, reverse,
+              material_inside, flatten_along_path.
+            * ``tab_and_slot`` -- tabs on one edge, slots in
+              ``options.slot_face_index`` (2019+). ``options``: tab_length,
+              tab_height, instances, slot_clearance, start_offset, end_offset,
+              reverse. Where the tab edge cannot be set through the API (2023)
+              it returns ``UNSUPPORTED_CAPABILITY``.
+            * ``forming_tool`` -- place ``options.path`` on ``options.face_index``.
+              ``options``: rotation (degrees), configuration, link_to_part.
+            * ``vent`` -- not available: the SolidWorks API cannot create vents.
+              Returns ``UNSUPPORTED_CAPABILITY``.
+            Delete, suppress or rename any of these with ``edit_feature``.
         thickness: Sheet thickness in ``unit`` (base flange).
         bend_radius: Bend radius in ``unit``. Defaults to the sheet thickness.
         k_factor: Bend-allowance K-factor.
@@ -1126,21 +1252,37 @@ def sheet_metal_feature(
         fixed_point: ``[x, y, z]`` on the fixed face.
         clear_profile: ``edge_flange_sketch`` only -- wipe the generated default
             rectangle so you can draw a custom outline.
+        edge_indices: Edge indices (list) for hem, miter_flange, swept_flange and
+            tab_and_slot.
+        options: Per-type settings object (see ``feature_type``). Lengths in
+            ``unit``, angles in degrees. Unknown keys are rejected.
         unit: Unit for all lengths.
     """
 
     @tool("sheet_metal_feature")
     def run() -> tuple[str, dict]:
         data = sheetmetal.sheet_metal_feature(
-            SESSION, feature_type, thickness=thickness, bend_radius=bend_radius,
-            k_factor=k_factor, reverse_thickness=reverse_thickness,
-            symmetric_thickness=symmetric_thickness, edge_index=edge_index,
+            SESSION,
+            feature_type,
+            thickness=thickness,
+            bend_radius=bend_radius,
+            k_factor=k_factor,
+            reverse_thickness=reverse_thickness,
+            symmetric_thickness=symmetric_thickness,
+            edge_index=edge_index,
             edge_point=R.parse_json_arg(edge_point, "edge_point", list) if edge_point else None,
-            flange_length=flange_length, angle=angle, bend_position=bend_position,
-            use_default_radius=use_default_radius, flip=flip,
+            flange_length=flange_length,
+            angle=angle,
+            bend_position=bend_position,
+            use_default_radius=use_default_radius,
+            flip=flip,
             fixed_face_index=fixed_face_index,
             fixed_point=R.parse_json_arg(fixed_point, "fixed_point", list) if fixed_point else None,
-            clear_profile=clear_profile, unit=unit, converter=CONVERTER,
+            clear_profile=clear_profile,
+            edge_indices=R.parse_json_arg(edge_indices, "edge_indices", list) if edge_indices else None,
+            options=R.parse_json_arg(options, "options", dict) if options else None,
+            unit=unit,
+            converter=CONVERTER,
         )
         label = data.get("feature") or data.get("sketch")
         return f"{data['feature_type']}: {label}.", data
@@ -1149,8 +1291,233 @@ def sheet_metal_feature(
 
 
 # ===========================================================================
+# Appearance, scene, decals, render
+# ===========================================================================
+
+
+@mcp.tool()
+def appearance(
+    action: str,
+    target: str = "part",
+    index: int | None = None,
+    name: str | None = None,
+    color: Any = None,
+    transparency: float = 0.0,
+    p2m: str | None = None,
+) -> str:
+    """Apply, read, remove, copy or paste appearances (colours and .p2m materials).
+
+    Args:
+        action: ``apply`` (needs ``color`` or ``p2m``), ``read``, ``remove``
+            (part colour, or ``.p2m`` materials when ``p2m`` is given; ``""`` = all),
+            ``copy`` / ``paste`` (SolidWorks' own appearance clipboard).
+        target: ``part`` (default), ``face``, ``body``, ``feature`` or ``component``.
+        index: Face or body index from ``analyze_model``.
+        name: Feature or component name.
+        color: ``[r, g, b]`` 0-255 or ``"#rrggbb"``. Read back after applying.
+        transparency: 0-1 with ``color``.
+        p2m: A ``.p2m`` appearance file; needs a face, body, feature or component.
+    """
+
+    @tool("appearance")
+    def run() -> tuple[str, dict]:
+        data = rendering.appearance(
+            SESSION,
+            action,
+            target=target,
+            index=index,
+            name=name,
+            color=color,
+            transparency=transparency,
+            p2m=p2m,
+        )
+        return f"appearance {data['action']} on {data.get('target', 'model')}.", data
+
+    return run()
+
+
+@mcp.tool()
+def scene(
+    element: str,
+    action: str,
+    name: str | None = None,
+    new_name: str | None = None,
+    settings: Any = None,
+    file_path: str | None = None,
+    unit: str | None = None,
+) -> str:
+    """Read and change the scene, lights, cameras and display states.
+
+    Args:
+        element / action:
+            * ``scene``: ``read``, ``update`` (settings: background_type none|plain|
+              graduated|image|environment|color, background_top_color,
+              background_bottom_color, background_image, environment_image,
+              environment_rotation, floor_alignment view|xy|yz|zx, floor_offset,
+              floor_width, floor_depth, floor_rotation, floor_reflections,
+              floor_shadows, floor_auto_size), ``apply_file`` (a ``.p2s`` file).
+            * ``light``: ``list``, ``add`` (``name``; settings: type ambient|spot|
+              point|directional, color, x, y, z, ambient, diffuse, specular),
+              ``delete`` (``name``).
+            * ``camera``: ``list``, ``add`` / ``update`` (settings: id for update,
+              type aimed|floating, position [x, y, z] in ``unit``). The field of
+              view is read-only in the API.
+            * ``display_state``: ``list``, ``create``, ``apply``, ``delete``,
+              ``rename`` (``name``, ``new_name``).
+        settings: Object of settings for update/add. Colours are [r, g, b].
+        file_path: ``.p2s`` scene file for ``apply_file``.
+        unit: Unit for camera positions.
+    """
+
+    @tool("scene")
+    def run() -> tuple[str, dict]:
+        data = rendering.scene(
+            SESSION,
+            element,
+            action,
+            name=name,
+            new_name=new_name,
+            settings=R.parse_json_arg(settings, "settings", dict) if settings else None,
+            file_path=file_path,
+            unit=unit,
+            converter=CONVERTER,
+        )
+        return f"{data['element']} {data['action']}.", data
+
+    return run()
+
+
+@mcp.tool()
+def decal(
+    action: str,
+    decal_id: int | None = None,
+    image: str | None = None,
+    face_indices: Any = None,
+    settings: Any = None,
+) -> str:
+    """Create, list, read, update and delete decals.
+
+    Args:
+        action: ``create`` (``image`` + ``face_indices``), ``list``, ``read``,
+            ``update`` (``settings``), ``delete``.
+        decal_id: Decal id from ``list`` (read/update/delete).
+        image: Image file for ``create``.
+        face_indices: Face indices from ``analyze_model(faces)``.
+        settings: hidden, mask_type (none|image|selective_color|image_alpha),
+            mask_file, mask_invert.
+    """
+
+    @tool("decal")
+    def run() -> tuple[str, dict]:
+        data = rendering.decal(
+            SESSION,
+            action,
+            decal_id=decal_id,
+            image=image,
+            face_indices=R.parse_json_arg(face_indices, "face_indices", list) if face_indices else None,
+            settings=R.parse_json_arg(settings, "settings", dict) if settings else None,
+        )
+        return f"decal {data['action']}.", data
+
+    return run()
+
+
+@mcp.tool()
+def render(
+    action: str,
+    settings: Any = None,
+    output_path: str | None = None,
+    width: int = 0,
+    height: int = 0,
+    job_id: str | None = None,
+) -> str:
+    """PhotoView 360 rendering (SOLIDWORKS 2018-2023 with the add-in and a Premium
+    licence; PhotoView 360 was retired after 2023 SP5).
+
+    Args:
+        action: ``get_settings``, ``configure`` (``settings``: width, height,
+            format png|jpeg|bmp|tif|hdr|targa|exr, preview_quality /
+            final_quality good|better|best|maximum, default_image_path,
+            reflections, refractions), ``preview`` (integrated preview),
+            ``final`` (with ``output_path``: a background job, returns ``job_id``;
+            without: opens the final-render window), ``status`` (``job_id``) or
+            ``cancel`` (``job_id`` for a queued file job; otherwise aborts a UI
+            render).
+        output_path: Image file for ``final``.
+        width / height: Pixels for ``final``; 0 uses the configured size.
+        job_id: For ``status`` and ``cancel``.
+
+    A running file render occupies SolidWorks: other tools wait until it is done.
+    """
+    try:
+        if action == "status":
+            return R.ok("render", "render job status.", rendering.job_status(job_id))
+        if action == "cancel" and job_id:
+            return R.ok("render", "render job cancelled.", rendering.cancel_job(job_id))
+        SESSION.ensure()
+        data = SESSION.com.call(
+            rendering.render,
+            SESSION,
+            action,
+            settings=R.parse_json_arg(settings, "settings", dict) if settings else None,
+            output_path=output_path,
+            width=width,
+            height=height,
+        )
+        # No document-state snapshot here: it would queue behind a started render.
+        return R.ok("render", f"render {data['action']}.", data)
+    except BaseException as exc:  # noqa: BLE001 - every failure is reported
+        return R.from_exception("render", exc)
+
+
+# ===========================================================================
+# Add-ins
+# ===========================================================================
+
+
+@mcp.tool()
+def add_addin(identifier: str, load_at_startup: bool | None = None) -> str:
+    """Load a registered SolidWorks add-in into the running session.
+
+    Args:
+        identifier: The add-in's GUID, its exact title (as ``get_solidworks_info``
+            lists it) or its DLL path.
+        load_at_startup: Not changed by this server: passing it returns
+            ``REQUIRES_USER_ACTION`` with the manual steps, because it means
+            writing the registry.
+    """
+
+    @tool("add_addin")
+    def run() -> tuple[str, dict]:
+        data = addins.add_addin(SESSION, identifier, load_at_startup=load_at_startup)
+        return f"Loaded add-in {data['title'] or data['dll']} ({data['result']}).", data
+
+    return run()
+
+
+@mcp.tool()
+def remove_addin(identifier: str, unregister: bool = False) -> str:
+    """Unload an add-in from the running session. Never unregisters it.
+
+    Args:
+        identifier: GUID, exact title or DLL path.
+        unregister: Unloading is all this tool does. ``unregister=true`` returns
+            ``REQUIRES_USER_ACTION`` with the manual uninstall steps; no registry
+            or file is changed.
+    """
+
+    @tool("remove_addin")
+    def run() -> tuple[str, dict]:
+        data = addins.remove_addin(SESSION, identifier, unregister=unregister)
+        return f"Unloaded add-in {data['title'] or data['dll']}.", data
+
+    return run()
+
+
+# ===========================================================================
 # Drawings
 # ===========================================================================
+
 
 @mcp.tool()
 def create_drawing_view(
@@ -1197,16 +1564,22 @@ def create_drawing_view(
     @tool("create_drawing_view")
     def run() -> tuple[str, dict]:
         data = drawings.add_view(
-            SESSION, view_type,
+            SESSION,
+            view_type,
             position=R.parse_json_arg(position, "position", list) if position else None,
-            scale=scale, model_path=model_path, display_mode=display_mode,
-            configuration=configuration, hide_bend_lines=hide_bend_lines, flip=flip,
-            section_line=R.parse_json_arg(section_line, "section_line", list)
-            if section_line else None,
-            section_edge_point=R.parse_json_arg(
-                section_edge_point, "section_edge_point", list)
-            if section_edge_point else None,
-            label=label, unit=unit, converter=CONVERTER,
+            scale=scale,
+            model_path=model_path,
+            display_mode=display_mode,
+            configuration=configuration,
+            hide_bend_lines=hide_bend_lines,
+            flip=flip,
+            section_line=R.parse_json_arg(section_line, "section_line", list) if section_line else None,
+            section_edge_point=R.parse_json_arg(section_edge_point, "section_edge_point", list)
+            if section_edge_point
+            else None,
+            label=label,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Added {data['view_type']} view '{data['view']}'.", data
 
@@ -1256,19 +1629,23 @@ def annotate_drawing(
     @tool("annotate_drawing")
     def run() -> tuple[str, dict]:
         data = drawings.annotate(
-            SESSION, action, all_views=all_views, include_unmarked=include_unmarked,
-            eliminate_duplicates=eliminate_duplicates, include_slots=include_slots,
+            SESSION,
+            action,
+            all_views=all_views,
+            include_unmarked=include_unmarked,
+            eliminate_duplicates=eliminate_duplicates,
+            include_slots=include_slots,
             extended_lines=extended_lines,
             point=R.parse_json_arg(point, "point", list) if point else None,
             value=value,
-            label_offset=R.parse_json_arg(label_offset, "label_offset", list)
-            if label_offset else None,
-            text=text, unit=unit, converter=CONVERTER,
+            label_offset=R.parse_json_arg(label_offset, "label_offset", list) if label_offset else None,
+            text=text,
+            unit=unit,
+            converter=CONVERTER,
         )
         counted = data.get("inserted", data.get("center_marks"))
         return (
-            f"{data['action']}"
-            + (f": {counted} placed." if counted is not None else " applied."),
+            f"{data['action']}" + (f": {counted} placed." if counted is not None else " applied."),
             data,
         )
 
@@ -1302,6 +1679,7 @@ def analyze_drawing(include_geometry: bool = False) -> str:
 # Assemblies
 # ===========================================================================
 
+
 @mcp.tool()
 def insert_component(
     file_path: str,
@@ -1315,7 +1693,9 @@ def insert_component(
 
     Args:
         file_path: Part or sub-assembly file to insert.
-        position: ``[x, y, z]`` insertion point in ``unit``. Defaults to the origin.
+        position: ``[x, y, z]`` in ``unit`` where the component's bounding-box
+            centre is placed (not its origin), as ``AddComponent5`` does. Defaults
+            to the assembly origin.
         configuration: Referenced configuration name.
         fixed: Fix or float the instance explicitly. Worth passing -- SolidWorks
             auto-fixes the first component in some flows, so this makes the state
@@ -1329,11 +1709,14 @@ def insert_component(
     @tool("insert_component")
     def run() -> tuple[str, dict]:
         data = assemblies.insert_component(
-            SESSION, file_path,
+            SESSION,
+            file_path,
             position=R.parse_json_arg(position, "position", list) if position else None,
-            configuration=configuration, fixed=fixed,
+            configuration=configuration,
+            fixed=fixed,
             transform=R.parse_json_arg(transform, "transform", list) if transform else None,
-            unit=unit, converter=CONVERTER,
+            unit=unit,
+            converter=CONVERTER,
         )
         return (
             f"Inserted '{data['component']}' "
@@ -1353,6 +1736,8 @@ def add_mate(
     alignment: str = "closest",
     flip: bool = False,
     value: float | None = None,
+    entities: Any = None,
+    options: Any = None,
     unit: str | None = None,
 ) -> str:
     """Mate two component entities in the active assembly.
@@ -1363,14 +1748,34 @@ def add_mate(
     unambiguous routinely resolves to the wrong body.
 
     Args:
-        mate_type: ``coincident``, ``concentric``, ``perpendicular``, ``parallel``,
-            ``tangent``, ``distance``, ``angle``, ``lock``, ``symmetric``, ``width``.
+        mate_type: Standard: ``coincident``, ``concentric``, ``perpendicular``,
+            ``parallel``, ``tangent``, ``distance``, ``angle``, ``lock``.
+            Advanced and mechanical (CreateMateData; 2018+ for ``symmetric``,
+            ``width``, ``profile_center``, ``linear_coupler``, 2019+ for the rest):
+            ``symmetric``, ``width``, ``gear``, ``cam``, ``slot``, ``hinge``,
+            ``rack_pinion``, ``screw``, ``universal_joint``, ``profile_center``,
+            ``linear_coupler``. ``path`` returns ``UNSUPPORTED_CAPABILITY``.
         entity_a: ``{"component": "Shaft-1", "kind": "face", "index": 3}``.
             ``kind`` is ``face`` (default) or ``edge``.
         entity_b: Side B, same shape.
         alignment: ``aligned``, ``anti_aligned`` or ``closest`` (default).
-        flip: Flip the mate.
+        flip: Flip the mate (standard mates).
         value: Distance in ``unit`` for a distance mate, or degrees for an angle mate.
+        entities: More entities after A and B, same shape. A ``hinge`` takes four
+            (the concentric pair, then the coincident pair) or six (plus the angle
+            pair, needed for its angle options). A ``width`` mate takes A and B as
+            the width faces, then the tab: two faces (or one cylinder). A ``cam``
+            takes the cam face first: one face of a closed chain of tangent faces.
+        options: Advanced and mechanical mates only. symmetric: plane (required;
+            an assembly plane such as "Right Plane"). width: distance_from_end,
+            percent_from_end or free (default centred), flip_dimension. gear: ratio_numerator,
+            ratio_denominator, reverse. slot: flip. hinge: angle, min_angle,
+            max_angle (degrees; need the angle pair; a hinge whose angle does not
+            read back is removed and reported as ``UNSUPPORTED_CAPABILITY``, as on
+            2023). rack_pinion: pitch_diameter, reverse. screw:
+            revolution_value, reverse. profile_center: offset, flip_dimension,
+            lock_rotation. linear_coupler: ratio_numerator, ratio_denominator,
+            reverse.
         unit: Unit for a distance value.
 
     Returns:
@@ -1382,10 +1787,17 @@ def add_mate(
     @tool("add_mate")
     def run() -> tuple[str, dict]:
         data = assemblies.add_mate(
-            SESSION, mate_type,
+            SESSION,
+            mate_type,
             R.parse_json_arg(entity_a, "entity_a", dict),
             R.parse_json_arg(entity_b, "entity_b", dict),
-            alignment=alignment, flip=flip, value=value, unit=unit, converter=CONVERTER,
+            alignment=alignment,
+            flip=flip,
+            value=value,
+            entities=R.parse_json_arg(entities, "entities", list) if entities else None,
+            options=R.parse_json_arg(options, "options", dict) if options else None,
+            unit=unit,
+            converter=CONVERTER,
         )
         return f"Added {data['mate_type']} mate '{data['mate']}'.", data
 
@@ -1402,6 +1814,9 @@ def analyze_assembly(analysis_type: str = "components", component: str | None = 
               fixed and suppressed state, and the full 13-number transform.
             * ``components_flat`` -- leaf occurrences across all nesting levels.
             * ``mates`` -- mates in creation order with type, alignment and SI value.
+            * ``mate_diagnostics`` -- per-mate status (ok, warning, error,
+              suppressed) with the error name, plus the rebuild error count.
+              Redundant mates show up as ``MateOverdefined``.
             * ``faces`` / ``edges`` -- that component's entities with the stable
               indices ``add_mate`` consumes. Requires ``component``. Coordinates are
               component-local; the component transform is included for mapping.
@@ -1411,11 +1826,66 @@ def analyze_assembly(analysis_type: str = "components", component: str | None = 
 
     @tool("analyze_assembly")
     def run() -> tuple[str, dict]:
-        data = assemblies.analyze_assembly(
-            SESSION, analysis_type, component=component, converter=CONVERTER
-        )
+        data = assemblies.analyze_assembly(SESSION, analysis_type, component=component, converter=CONVERTER)
         counts = {k: v for k, v in data.items() if k.endswith("_count")}
         return f"{analysis_type}: " + ", ".join(f"{v} {k[:-6]}" for k, v in counts.items()), data
+
+    return run()
+
+
+@mcp.tool()
+def exploded_view(
+    action: str,
+    name: str | None = None,
+    configuration: str | None = None,
+    components: Any = None,
+    direction: Any = None,
+    distance: float | None = None,
+    angle: float = 0.0,
+    reverse: bool = False,
+    step: str | None = None,
+    parameters: Any = None,
+    unit: str | None = None,
+) -> str:
+    """Create, read, update and delete exploded views of the active assembly.
+
+    Args:
+        action: ``create``, ``list``, ``inspect`` (steps of ``name``), ``add_step``,
+            ``modify_step``, ``delete_step``, ``delete`` (removes every step; the
+            API cannot remove the empty view itself), ``show`` or ``collapse``.
+        name: Exploded view name, from ``list``. Needed except for create/list.
+        configuration: Defaults to the active configuration.
+        components: ``add_step``: component instance names, e.g. ``["Lid-1"]``.
+        direction: ``add_step``: the entity giving the direction,
+            ``{"component": "Base-1", "kind": "edge", "index": 4}`` (indices from
+            ``analyze_assembly(edges|faces)``).
+        distance: ``add_step``: explode distance in ``unit``.
+        angle: ``add_step``: rotation in degrees.
+        reverse: ``add_step``: reverse the direction.
+        step: Step name for ``modify_step`` / ``delete_step``.
+        parameters: ``modify_step``: distance, angle, reverse_direction,
+            reverse_rotation. Values are read back; unapplied ones are an error.
+        unit: Unit for lengths.
+    """
+
+    @tool("exploded_view")
+    def run() -> tuple[str, dict]:
+        data = exploded.exploded_view(
+            SESSION,
+            action,
+            name=name,
+            configuration=configuration,
+            components=R.parse_json_arg(components, "components", list) if components else None,
+            direction=R.parse_json_arg(direction, "direction", dict) if direction else None,
+            distance=distance,
+            angle=angle,
+            reverse=reverse,
+            step=step,
+            parameters=R.parse_json_arg(parameters, "parameters", dict) if parameters else None,
+            unit=unit,
+            converter=CONVERTER,
+        )
+        return f"exploded_view {data['action']}: {data.get('view') or data.get('views')}.", data
 
     return run()
 
@@ -1446,6 +1916,7 @@ def save_body_as_part(body_index: int, file_path: str) -> str:
 # Analysis
 # ===========================================================================
 
+
 @mcp.tool()
 def analyze_model(
     analysis_type: str = "summary",
@@ -1454,6 +1925,7 @@ def analyze_model(
     limit: int | None = None,
     axis: Any = None,
     unit: str | None = None,
+    select: Any = None,
 ) -> str:
     """Inspect the active part. Never modifies anything.
 
@@ -1483,16 +1955,33 @@ def analyze_model(
         axis: ``[x, y, z]`` -- faces and edges only: keep only entities roughly
             parallel to this direction.
         unit: Unit for ``near`` and reported display lengths.
+        select: faces and edges only: a semantic selector, the same one CAD plans
+            use, e.g. ``{"of": "Boss-Extrude1", "select": "top"}`` or
+            ``{"type": "cylindrical", "radius": 5, "count": "all"}``. ``of`` is a
+            feature tree name. Returns just the matching indices; an ambiguous
+            match is an error that lists the candidates.
     """
 
     @tool("analyze_model")
     def run() -> tuple[str, dict]:
+        if select:
+            data = analysis.select_entities(
+                SESSION,
+                analysis_type,
+                R.parse_json_arg(select, "select", dict),
+                unit=unit,
+                converter=CONVERTER,
+            )
+            return f"{analysis_type}: {len(data['indices'])} match(es) {data['indices']}", data
         data = analysis.analyze_model(
-            SESSION, analysis_type, name=name,
+            SESSION,
+            analysis_type,
+            name=name,
             near=R.parse_json_arg(near, "near", list) if near else None,
             limit=limit,
             axis=R.parse_json_arg(axis, "axis", list) if axis else None,
-            unit=unit, converter=CONVERTER,
+            unit=unit,
+            converter=CONVERTER,
         )
         counts = {k: v for k, v in data.items() if k.endswith("_count")}
         headline = ", ".join(f"{v} {k[:-6]}" for k, v in counts.items()) or analysis_type
@@ -1545,7 +2034,9 @@ def compare_documents(
     @tool("compare_documents")
     def run() -> tuple[str, dict]:
         data = analysis.compare_documents(
-            SESSION, document_a, document_b,
+            SESSION,
+            document_a,
+            document_b,
             volume_tolerance_percent=volume_tolerance_percent,
             area_tolerance_percent=area_tolerance_percent,
         )
@@ -1563,13 +2054,16 @@ def compare_documents(
 # Scripting
 # ===========================================================================
 
+
 @mcp.tool()
 def execute_python(code: str) -> str:
     """Run Python against the live SolidWorks COM objects.
 
-    The escape hatch for anything the tools do not cover. Runs on the same
-    apartment-threaded COM thread as every other call, so the full API surface
-    behaves as it does inside the tools.
+    Advanced escape hatch for API operations or queries not covered by the tools
+    or CAD DSL. Prefer ``execute_cad_plan`` for multi-step supported workflows.
+    This runs arbitrary Python with server-process privileges and has no plan
+    checkpoint or resume support. It runs on the same apartment-threaded COM thread
+    as every other call, so the full API surface behaves as it does inside the tools.
 
     Available names: ``sw`` (the application), ``doc`` (the active document),
     ``session``, ``compat`` (use ``compat.pm(obj, "GetTitle")`` for
@@ -1605,7 +2099,8 @@ def run_macro(file_path: str, module: str, procedure: str = "main") -> str:
 
     Args:
         file_path: Absolute path to the macro file.
-        module: Module name inside the macro.
+        module: Module name inside the macro. For a text macro (``.swb``) it is the file
+            name without the extension (live-verified on 2023).
         procedure: Procedure to call.
     """
 
@@ -1618,6 +2113,99 @@ def run_macro(file_path: str, module: str, procedure: str = "main") -> str:
 
 
 # ===========================================================================
+# CAD plans (the YAML DSL)
+# ===========================================================================
+
+
+def _compact(payload: dict) -> str:
+    """Compact JSON for the plan tools, whose whole point is saving tokens."""
+    return json.dumps(payload, separators=(",", ":"), default=str, ensure_ascii=False)
+
+
+@mcp.tool()
+def inspect_cad_plan(plan: Any, verbose: bool = False) -> str:
+    """Check a CAD plan without touching SolidWorks.
+
+    Parses and validates the plan, resolves parameters and units, and reports the
+    execution order, dependencies and every problem found (all of them, with their
+    location such as ``features[2].depth``). Use it before ``execute_cad_plan``.
+
+    Args:
+        plan: The plan as a YAML (or JSON) string, or as an object. See docs/dsl.md.
+            Minimal example::
+
+                version: 1
+                units: mm
+                features:
+                  - {id: s1, op: sketch, plane: front,
+                     entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]}
+                  - {id: base, op: extrude, profile: s1, depth: 10}
+
+        verbose: Also return the normalized features (SI values) and the exact ops
+            calls each feature compiles to.
+    """
+    try:
+        report = dsl.inspect(plan, verbose)
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("inspect_cad_plan", exc)
+    if report["valid"]:
+        message = f"Plan is valid: {len(report['order'])} features, {report['calls']} ops calls."
+    else:
+        message = f"Plan is invalid: {len(report['problems'])} problem(s)."
+    return R.ok("inspect_cad_plan", message, report)
+
+
+@mcp.tool()
+def execute_cad_plan(
+    plan: Any,
+    dry_run: bool = False,
+    verify: bool = True,
+    resume_from: str | None = None,
+    verbose: bool = False,
+) -> str:
+    """Build a part from a YAML CAD plan in one call.
+
+    Each feature runs as one step through the same code the individual tools use;
+    created features are renamed to their plan ``id``. On failure the run stops,
+    keeps what was built (no rollback) and returns
+    ``{ok: false, status: "partial", completed, failed, error: {code, hint}}``
+    plus an ``execution_id`` to resume from after fixing the cause.
+
+    Args:
+        plan: The plan (YAML/JSON string or object), as for ``inspect_cad_plan``.
+        dry_run: Validate and compile only; SolidWorks is not touched.
+        verify: After the run, rebuild and check errors, that every feature is
+            present, and the plan's ``verification.expect`` (bodies, volume).
+        resume_from: An ``execution_id`` from an earlier partial run of the *same*
+            plan. The model is inspected first: completed steps are skipped, a
+            step that timed out is adopted if it finished.
+        verbose: Add per-step API signatures, timings and the document.
+    """
+    try:
+        ir, steps = dsl.prepare(plan)
+        if dry_run:
+            payload: dict = {
+                "ok": True,
+                "op": "execute_cad_plan",
+                "status": "dry_run",
+                "plan_id": ir.plan_id,
+                "order": list(ir.order),
+                "calls": sum(len(step.calls) for step in steps),
+            }
+            if ir.warnings:
+                payload["warnings"] = list(ir.warnings)
+            if verbose:
+                payload["compiled"] = [step.describe() for step in steps]
+            return _compact(payload)
+        SESSION.ensure()
+        result = RUNNER.run(ir, steps, verify=verify, resume_from=resume_from, verbose=verbose)
+        return _compact({"ok": result.pop("ok"), "op": "execute_cad_plan", **result})
+    except BaseException as exc:  # noqa: BLE001 - every failure is reported
+        return R.from_exception("execute_cad_plan", exc)
+
+
+# ===========================================================================
+
 
 def main() -> None:
     """Run the server over stdio."""

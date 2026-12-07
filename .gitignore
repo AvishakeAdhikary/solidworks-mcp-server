@@ -15,3 +15,8 @@ src/solidworks_mcp/*.log
 
 # Reference material, not part of the package
 reference-projects/
+
+# Browser-automation scratch output (Playwright MCP)
+.playwright-mcp/
+# Live benchmark recordings (machine-specific)
+benchmarks/results/

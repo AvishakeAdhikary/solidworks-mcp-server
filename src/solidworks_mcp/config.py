@@ -69,6 +69,11 @@ class Config:
     #: dump, to keep a 50k-face import from flooding the context window.
     max_entities: int = 2000
 
+    #: Where ``execute_cad_plan`` keeps execution checkpoints (JSON). Empty means
+    #: ``%LOCALAPPDATA%/solidworks-mcp/executions`` (``~/.solidworks-mcp/executions``
+    #: off Windows).
+    state_dir: str = ""
+
     _source: str = field(default="defaults", repr=False)
 
     def numeric_log_level(self) -> int:
@@ -100,6 +105,7 @@ _ENV_MAP = {
     "log_file": ("SOLIDWORKS_LOG_FILE", str),
     "precision": ("SOLIDWORKS_PRECISION", int),
     "max_entities": ("SOLIDWORKS_MAX_ENTITIES", int),
+    "state_dir": ("SOLIDWORKS_MCP_STATE_DIR", str),
 }
 
 _TRUTHY = {"1", "true", "yes", "on"}
