@@ -225,3 +225,130 @@ def register_skill_resources(server: MCPServer) -> None:
                 description=f"Supporting file for the {asset.entry.frontmatter['name']} Agent Skill.",
                 mime_type=mime_type,
             )(_resource_reader(content, mime_type))
+
+
+# ---------------------------------------------------------------------------
+# Delivery to hosts without the Skills extension
+#
+# Most hosts (Claude Code, Claude Desktop, Cursor, Antigravity, Codex, Gemini CLI,
+# Windsurf) do not implement skills/list. For them the same files reach the model
+# three ways: the catalog is written into the server instructions, the
+# ``get_skill`` tool returns any skill file on demand, and every skill is also an
+# MCP prompt (a slash command such as ``/mcp__solidworks__part-design`` in
+# Claude Code). None of this changes the extension or the skill:// resources.
+# ---------------------------------------------------------------------------
+
+
+def skill_names() -> list[str]:
+    return [asset.entry.frontmatter["name"] for asset in _ASSETS]
+
+
+def _asset(name: str) -> SkillAsset | None:
+    return next((a for a in _ASSETS if a.entry.frontmatter["name"] == name), None)
+
+
+def _relative(asset: SkillAsset, uri: str) -> str:
+    return uri[len(f"{SKILL_URI_ROOT}/{asset.entry.frontmatter['name']}/") :]
+
+
+def catalog() -> list[dict]:
+    """Name, description and files of every bundled skill."""
+    return [
+        {
+            "name": asset.entry.frontmatter["name"],
+            "description": asset.entry.frontmatter["description"],
+            "files": [_relative(asset, uri) for uri in asset.content_by_uri],
+        }
+        for asset in _ASSETS
+    ]
+
+
+def read_skill(name: str, file: str | None = None) -> dict:
+    """One skill's SKILL.md (or one of its files) as text. Raises ``KeyError``."""
+    asset = _asset(name)
+    if asset is None:
+        raise KeyError(f"Unknown skill '{name}'. Skills: {', '.join(skill_names())}.")
+    relative = (file or "SKILL.md").replace("\\", "/").lstrip("/")
+    uri = f"{SKILL_URI_ROOT}/{name}/{relative}"
+    if uri not in asset.content_by_uri:
+        files = ", ".join(_relative(asset, u) for u in asset.content_by_uri)
+        raise KeyError(f"Skill '{name}' has no file '{relative}'. Files: {files}.")
+    content, mime_type = asset.content_by_uri[uri]
+    # Windows checkouts (core.autocrlf) carry CRLF; agents get plain LF text.
+    text = content.decode("utf-8").replace("\r\n", "\n")
+    if relative == "SKILL.md":
+        match = _FRONTMATTER.match(text)
+        if match:
+            text = text[match.end() :].lstrip("\n")
+    others = [_relative(asset, u) for u in asset.content_by_uri if u != uri]
+    return {
+        "skill": name,
+        "file": relative,
+        "uri": uri,
+        "mime_type": mime_type,
+        "content": text,
+        "files": others,
+    }
+
+
+def _prompt_renderer(name: str) -> Callable[..., str]:
+    def render(task: str = "") -> str:
+        body = read_skill(name)["content"]
+        request = f"\n\n## Task\n\n{task.strip()}\n" if task and task.strip() else ""
+        return (
+            f"Follow the SolidWorks '{name}' skill below for this work. Load its reference files "
+            f"with get_skill(name='{name}', file=...) only when needed.\n\n{body}{request}"
+        )
+
+    return render
+
+
+def register_skill_prompts(server: MCPServer) -> None:
+    """Expose every skill as an MCP prompt (slash command in hosts that show prompts)."""
+    for asset in _ASSETS:
+        name = asset.entry.frontmatter["name"]
+        server.prompt(
+            name=name,
+            title=f"SolidWorks: {name.replace('-', ' ')}",
+            description=asset.entry.frontmatter["description"],
+        )(_prompt_renderer(name))
+
+
+#: Routing ladder shared by the instructions and every skill.
+ROUTING = (
+    "Routing (fewest round trips first): "
+    "(1) execute_cad_plan for ANY multi-step creation or change -- one plan, or a project of parts, "
+    "assemblies and drawings, or a .yaml path; describe_cad_ops gives the exact fields. "
+    "(2) run_batch to chain reads, analysis or other typed tools in one call. "
+    "(3) a single typed tool only for one isolated query. "
+    "(4) execute_python only for an API gap 1-3 cannot reach; state the gap first."
+)
+
+
+def server_instructions() -> str:
+    """The MCP ``instructions`` text: routing, conventions and the skill catalog."""
+    lines = [
+        "Drives SolidWorks 2018-2027 on this machine through COM.",
+        "",
+        ROUTING,
+        "",
+        "Before a multi-step CAD task, call get_skill(name) for the matching skill below and follow it "
+        "(hosts with Skills over MCP also see them via skills/list; Claude Code also as "
+        "/mcp__solidworks__<skill> prompts):",
+    ]
+    lines.extend(f"- {item['name']}: {item['description']}" for item in catalog())
+    lines.extend(
+        [
+            "",
+            "Conventions: lengths default to mm (every tool takes `unit`), angles are degrees. Select "
+            "geometry by meaning ({of: feature, select: top}) or by index from analyze_model, never by "
+            "guessed coordinates. New projects use industry layout and naming (GBX-P0001_Housing, drawing "
+            "named like its model) unless the folder already has a convention, which is followed.",
+            "Memory: the server closes idle, saved documents when free RAM is low and reports unsaved ones "
+            "under state.memory.needs_confirmation -- ask the user before manage_memory(action='release', "
+            "save=[...]).",
+            "Every tool returns JSON with `ok`; failures carry error.code and error.hint "
+            "naming the next action.",
+        ]
+    )
+    return "\n".join(lines)

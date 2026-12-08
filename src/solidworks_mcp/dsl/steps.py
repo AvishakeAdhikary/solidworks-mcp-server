@@ -30,6 +30,26 @@ TARGETS = frozenset(
         "sheetmetal.sheet_metal_feature",
         "assemblies.insert_component",
         "assemblies.add_mate",
+        # Added with the full-coverage op set; all are existing ops functions.
+        "sketches.add_constraint",
+        "sketches.add_dimension",
+        "features.create_rib",
+        "features.create_hole",
+        "features.add_reference_geometry",
+        "features.create_pattern",
+        "features.modify_dimension",
+        "features.edit_feature",
+        "documents.set_configuration",
+        "documents.export_document",
+        "documents.set_custom_properties",
+        "drawings.add_view",
+        "drawings.annotate",
+        "exploded.exploded_view",
+        "assemblies.save_body_as_part",
+        "rendering.scene",
+        "rendering.decal",
+        "rendering.render",
+        "scripting.run_macro",
     }
 )
 
@@ -56,6 +76,31 @@ class NodeName:
 
 
 @dataclass(frozen=True)
+class RefName:
+    """Placeholder for a name that is a plan id *or* an existing tree name.
+
+    At run time a plan id resolves to the tree name its feature ended up with;
+    anything else (``"Front Plane"``, ``"Boss-Extrude1"``) is passed through.
+    """
+
+    name: str
+
+    def describe(self) -> str:
+        return f"<tree name of '{self.name}' (plan id or existing name)>"
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """Placeholder for a value an earlier call in the *same* step returned."""
+
+    call: int
+    key: str
+
+    def describe(self) -> str:
+        return f"<result '{self.key}' of call {self.call}>"
+
+
+@dataclass(frozen=True)
 class OpCall:
     target: str
     kwargs: dict = field(default_factory=dict)
@@ -66,7 +111,7 @@ class OpCall:
 
     def describe(self) -> dict:
         def show(value):
-            if isinstance(value, (SelectorArg, NodeName)):
+            if isinstance(value, (SelectorArg, NodeName, RefName, StepResult)):
                 return value.describe()
             if isinstance(value, (list, tuple)):
                 return [show(v) for v in value]

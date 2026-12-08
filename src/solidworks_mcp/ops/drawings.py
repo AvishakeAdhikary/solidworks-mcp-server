@@ -1,7 +1,7 @@
 """
 Drawing views and annotations.
 
-The reference C# project spread this across six tools (``add_drawing_view``,
+Drawing work is often spread across six tools (``add_drawing_view``,
 ``add_flat_pattern_view``, ``add_section_view``, ``add_drawing_dimension``,
 ``auto_dimension_drawing``, ``auto_center_marks``, ``add_hole_callout``). Here
 there are two: :func:`add_view` for geometry and :func:`annotate` for annotation,

@@ -39,3 +39,119 @@ jobs:
       # themselves. Windows runs the real STA-thread and pywin32 paths.
       - name: Tests
         run: uv run pytest
+
+  installer-lint:
+    name: Installer lint
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell parser check
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/install.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          # Write-Host is the point of an interactive installer.
+          $found = Invoke-ScriptAnalyzer -Path scripts/install.ps1 -Severity Warning,Error -ExcludeRule PSAvoidUsingWriteHost,PSAvoidUsingInvokeExpression
+          $found | Format-Table -AutoSize | Out-String -Width 200
+          if ($found) { exit 1 }
+
+      - name: shellcheck and sh -n
+        shell: bash
+        run: |
+          pip install --quiet shellcheck-py
+          sh -n scripts/install.sh
+          shellcheck -s sh scripts/install.sh
+
+  installer:
+    # Runs the one-line installers the way users do, against this commit
+    # (SOLIDWORKS_MCP_SOURCE) and a throwaway home directory: install, check the
+    # client configs, doctor, re-run (idempotent), uninstall.
+    name: Installer / ${{ matrix.os }}
+    needs: installer-lint
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    env:
+      SOLIDWORKS_MCP_SOURCE: ${{ github.workspace }}
+      SOLIDWORKS_MCP_SCOPE: global
+      SOLIDWORKS_MCP_CLIENTS: claude-code,cursor,gemini-cli,codex,windsurf
+      SOLIDWORKS_MCP_YES: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Throwaway home (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'home'
+          foreach ($d in 'AppData\Roaming', 'AppData\Local') { New-Item -ItemType Directory -Force (Join-Path $root $d) | Out-Null }
+          "TEST_HOME=$root" >> $env:GITHUB_ENV
+          "USERPROFILE=$root" >> $env:GITHUB_ENV
+          "APPDATA=$root\AppData\Roaming" >> $env:GITHUB_ENV
+          "SOLIDWORKS_MCP_HOME=$root\AppData\Local\solidworks-mcp\server" >> $env:GITHUB_ENV
+
+      - name: Throwaway home (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/home"
+          mkdir -p "$root"
+          echo "TEST_HOME=$root" >> "$GITHUB_ENV"
+          echo "XDG_DATA_HOME=$root/.local/share" >> "$GITHUB_ENV"
+          echo "XDG_CONFIG_HOME=$root/.config" >> "$GITHUB_ENV"
+
+      # Windows PowerShell 5.1, exactly as `irm ... | iex` runs it.
+      - name: Install (install.ps1 | iex)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Get-Content -Raw scripts/install.ps1 | Invoke-Expression
+
+      - name: Install (install.sh | sh)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: HOME="$TEST_HOME" sh < scripts/install.sh
+
+      - name: Check client configs
+        shell: bash
+        run: python scripts/ci_check_install.py --home "$TEST_HOME" present
+
+      - name: Re-run (idempotent)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -NoProfile -Command 'Get-Content -Raw scripts/install.ps1 | Invoke-Expression'
+          else
+            HOME="$TEST_HOME" sh < scripts/install.sh
+          fi
+          python scripts/ci_check_install.py --home "$TEST_HOME" present
+
+      - name: Doctor and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:Path = "$env:TEST_HOME\.local\bin;$HOME\.local\bin;$env:Path"
+          uv run --no-sync --project $env:SOLIDWORKS_MCP_HOME solidworks-mcp doctor --offline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --no-sync --project $env:SOLIDWORKS_MCP_HOME solidworks-mcp uninstall
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/ci_check_install.py --home $env:TEST_HOME absent
+
+      - name: Doctor and uninstall (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export HOME="$TEST_HOME" PATH="$TEST_HOME/.local/bin:$PATH"
+          server="$XDG_DATA_HOME/solidworks-mcp/server"
+          uv run --no-sync --project "$server" solidworks-mcp doctor --offline
+          uv run --no-sync --project "$server" solidworks-mcp uninstall
+          python scripts/ci_check_install.py --home "$TEST_HOME" absent

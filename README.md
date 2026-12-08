@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/media/banner.svg" alt="SolidWorks MCP Server: parts, assemblies and drawings from any AI agent, in one call" width="100%">
+</p>
+
 # SolidWorks MCP Server
 
 [![CI](https://github.com/AvishakeAdhikary/solidworks-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/AvishakeAdhikary/solidworks-mcp-server/actions/workflows/ci.yml)
@@ -15,15 +19,32 @@ The original tools are **directly verified, tool by tool, against a live SolidWo
 install**. Every other supported year runs on the same code path and is checked
 automatically at connect time (see [Version support](#version-support)).
 
-50 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
+54 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
 
-* a validated YAML **CAD plan language** that builds a whole part in one call
-  ([docs/dsl.md](docs/dsl.md));
-* **Skills over MCP** workflows for part design, assemblies, manufacturing review,
-  drawing release, quality validation, and CAD administration
-  ([docs/agent-workflows.md](docs/agent-workflows.md));
+* a validated YAML **CAD plan language** with 37 ops that builds a whole part, or a whole
+  **project** of parts, assemblies and drawings, in **one call**. It has loops
+  (`repeat`/`for_each`), `@doc` references, industry-standard file names and folders, and
+  resume after a failure ([docs/dsl.md](docs/dsl.md));
+* **`run_batch`**: any chain of tool calls in one round trip;
+* a **memory guard** that closes idle, saved documents before SolidWorks or the OS runs
+  out of RAM. It asks before touching unsaved work, and it is safe with several agents;
+* **seven workflow skills**, delivered to every client: as Skills over MCP, as native
+  skills for Claude Code and Codex, as `/mcp__solidworks__<skill>` slash commands, and
+  through `get_skill` ([docs/agent-workflows.md](docs/agent-workflows.md));
 * mechanical mates, exploded views, appearances, scenes, decals, PhotoView 360 rendering and
   add-in loading.
+
+**Install in one line** (details in [Install](#install)):
+
+```powershell
+# Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/AvishakeAdhikary/solidworks-mcp-server/main/scripts/install.ps1 | iex"
+```
+
+```bash
+# WSL, Linux, macOS (Linux/macOS: offline mode, for plan authoring and validation)
+curl -LsSf https://raw.githubusercontent.com/AvishakeAdhikary/solidworks-mcp-server/main/scripts/install.sh | sh
+```
 
 The tools are **live-verified on SolidWorks 2023 SP5**. Where SolidWorks 2023 itself does not
 do what the API documents (double hems, tab and slot, a hinge's angle limits) the tool reports
@@ -50,29 +71,17 @@ a chamfer, steel and a colour.
 
 ---
 
-## Why this exists
+## Design
 
-This project was built by combining two earlier SolidWorks MCP servers, each of which
-had one half of the answer:
+A pure-Python server can reach the full SolidWorks API, sheet metal, drawings and
+assemblies included, on every release from 2018 to 2027. Two things usually stand in
+the way:
 
-| | `mcp-server-solidworks` | `Solidworks-MCP` | **this server** |
-|---|---|---|---|
-| Tool breadth | Broad — sheet metal, drawings, assemblies, mates, index-based selection | Thin — basic sketch/extrude/fillet only | **Broad, deduplicated** |
-| Implementation | C# .NET service + Python HTTP adapter | Pure Python `win32com` | **Pure Python `win32com`** |
-| Version support | Narrow — compiled against one pinned interop assembly | Wide — late binding | **Wide, and verified at runtime** |
-| Threading | STA (correct) | MTA — silently breaks the advanced APIs | **STA** |
-| Units | Metres only | Millimetres only | **Any, per call** |
-| Enum constants | Pinned interop assembly | Hardcoded ints | **Read from the install's own type library** |
+* compiled interop assemblies pin one release;
+* plain `win32com.Dispatch` runs on an MTA thread, where the advanced APIs *fail
+  silently*.
 
-The two weaknesses were causally linked. The C# project needed a compiled interop
-assembly because that is how C# reaches COM — which is exactly why its version support
-was narrow. The Python project had wide version support because late binding is
-version-agnostic — but it lacked sheet metal, drawings and assemblies, because those
-APIs *fail silently* from an MTA thread, which is what plain `win32com.Dispatch` gives
-you.
-
-So the interesting result is that you can have both, and four specific mechanisms are
-what make it work.
+Four mechanisms remove both.
 
 ### 1. Every COM call runs on one STA thread
 
@@ -90,8 +99,7 @@ rather than "the apartment is wrong."
 [`com/connection.py`](src/solidworks_mcp/com/connection.py) owns a single thread
 initialised with `COINIT_APARTMENTTHREADED`, and every COM touch in the server is
 marshalled onto it. COM objects never cross threads. That one decision is what lets a
-pure-Python implementation reach the feature set the C# project needed a compiled
-service for. It is also the natural place to enforce a call timeout, so a modal
+pure-Python implementation reach the full API without a compiled interop service. It is also the natural place to enforce a call timeout, so a modal
 SolidWorks dialog blocks one tool call instead of wedging the server.
 
 ### 2. Signature churn is absorbed at runtime, not at build time
@@ -131,8 +139,8 @@ void-returning APIs like `InsertRib` succeed *with* a `None` result while
 
 Under `win32com` dynamic dispatch, zero-argument accessors like `FirstFeature`,
 `GetNextFeature`, `GetTypeName2` and `GetTitle` bind as *properties* on some SolidWorks
-builds and *methods* on others. Both reference projects hit this and scattered ad-hoc
-`try/except` pairs across every call site. Here it is one helper:
+builds and *methods* on others. Instead of ad-hoc `try/except` pairs at every call
+site, it is one helper:
 
 ```python
 compat.pm(doc, "GetTitle")  # works either way
@@ -224,6 +232,53 @@ analyze_model(analysis_type="edges", axis=[0, 0, 1])     # only edges along Z
 
 ## Install
 
+### One line (recommended)
+
+```powershell
+# Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/AvishakeAdhikary/solidworks-mcp-server/main/scripts/install.ps1 | iex"
+```
+
+```bash
+# WSL, Linux, macOS
+curl -LsSf https://raw.githubusercontent.com/AvishakeAdhikary/solidworks-mcp-server/main/scripts/install.sh | sh
+```
+
+The installer:
+
+1. installs [uv](https://docs.astral.sh/uv/) if it is missing;
+2. fetches the server into `%LOCALAPPDATA%\solidworks-mcp\server` (or
+   `~/.local/share/solidworks-mcp/server`);
+3. runs `uv sync`, which also provides Python;
+4. asks for the **scope** and the **clients**:
+   * global: every project;
+   * project: shared files in a repository;
+   * local: one project, just you;
+   * clients: the ones it detects (Claude Code, Claude Desktop, Cursor, VS Code,
+     Antigravity, Gemini CLI, Codex, Windsurf), all selected by default.
+
+It registers the server with an absolute command path, installs the skills natively for
+Claude Code and Codex, and tells you which clients to restart. Re-running it updates
+everything in place. Edits you made to an installed skill are never overwritten.
+
+* **WSL:** installs the Windows server on the host, then registers the clients inside WSL
+  with the Windows executable.
+* **Linux and macOS:** offline mode. Plan authoring, validation, dry runs and skills work;
+  live CAD needs Windows.
+* **Non-interactive:** set `SOLIDWORKS_MCP_SCOPE`, `SOLIDWORKS_MCP_CLIENTS` (a comma list,
+  `all` or `detected`), `SOLIDWORKS_MCP_PROJECT_DIR` and `SOLIDWORKS_MCP_YES=1`.
+  `SOLIDWORKS_MCP_REF` picks a branch or tag.
+
+Afterwards, from the install directory:
+
+```bash
+uv run solidworks-mcp doctor        # OS, SolidWorks, pywin32, registered clients, memory
+uv run solidworks-mcp install       # register more clients or another scope
+uv run solidworks-mcp uninstall     # remove the entries and the installed skills
+```
+
+### Manual
+
 Requires Windows, Python 3.10+, a local SolidWorks installation and
 [uv](https://docs.astral.sh/uv/).
 
@@ -231,11 +286,7 @@ Requires Windows, Python 3.10+, a local SolidWorks installation and
 git clone https://github.com/AvishakeAdhikary/solidworks-mcp-server.git C:/solidworks-mcp
 cd C:/solidworks-mcp
 uv sync
-```
-
-Register it with Claude Code:
-
-```bash
+uv run solidworks-mcp install       # or register by hand:
 claude mcp add solidworks -- uv run --directory C:/solidworks-mcp solidworks-mcp
 ```
 
@@ -258,10 +309,20 @@ Verify (works without SolidWorks):
 uv run python -c "import asyncio; from solidworks_mcp.server import mcp; print(len(asyncio.run(mcp.list_tools())), 'tools')"
 ```
 
-The server uses the MCP Python SDK 2.x extension API. Skills are discoverable by
-hosts that support Skills over MCP; other clients can continue to use the tools
-and server instructions. The bundled role-specific workflows are summarized in
-[docs/agent-workflows.md](docs/agent-workflows.md).
+### Skills in every client
+
+The seven workflow skills (`cad-plans`, `part-design`, `assembly-integration`,
+`drawing-release`, `quality-validation`, `manufacturing-review`, `cad-administration`)
+reach the model however the client consumes them:
+
+| Client | How the skills arrive |
+|---|---|
+| VS Code Copilot, fast-agent, MCP Inspector | Skills over MCP (`skills/list`, `skill://` resources) |
+| Claude Code, Codex | Native skills installed by `solidworks-mcp install` (`solidworks-*`), triggered automatically |
+| Claude Code | Slash commands `/mcp__solidworks__<skill>` (MCP prompts) |
+| Everyone else | The skill catalog in the server instructions, and the `get_skill` tool |
+
+See [docs/agent-workflows.md](docs/agent-workflows.md).
 `pip install -e .` still works if you prefer it; `uv.lock` records resolved versions.
 
 ---
@@ -270,7 +331,7 @@ and server instructions. The bundled role-specific workflows are summarized in
 
 Lengths default to **millimetres**; every tool takes an optional `unit`
 (`mm`, `cm`, `m`, `um`, `in`, `ft`, plus aliases like `inch`). Angles are **always in
-degrees**, consistently — the reference projects mixed degrees and radians between tools.
+degrees**, consistently; no tool takes radians.
 
 Internally everything is SI, and analysis results report both:
 
@@ -380,11 +441,19 @@ See [docs/sheet-metal.md](docs/sheet-metal.md).
 | `execute_python` | Advanced escape hatch for API gaps or custom queries; prefer the DSL for supported multi-step work. |
 | `run_macro` | Run an existing `.swp` / `.swb` / `.dll` macro. *(live-verified on 2023 with a `.swb`)* |
 
-### CAD plans *(live-verified on 2023)*
+### CAD plans *(single-document plans live-verified on 2023)*
 | Tool | Purpose |
 |---|---|
-| `inspect_cad_plan` | Validate a YAML/JSON plan without touching SolidWorks: order, dependencies, errors. |
-| `execute_cad_plan` | Build the plan in one call: checkpoints, partial-failure reporting, resume, verification. |
+| `inspect_cad_plan` | Validate a plan, project or `.yaml` path without touching SolidWorks: order, paths, naming, every problem. |
+| `execute_cad_plan` | Build a plan or a whole project in one call: checkpoints, partial-failure reporting, resume, verification. |
+| `describe_cad_ops` | Fields, types, units, defaults and an example for any of the 37 ops. Offline. |
+| `run_batch` | Run any chain of tool calls in one round trip; `$ref` passes results along. |
+
+### Memory and skills
+| Tool | Purpose |
+|---|---|
+| `manage_memory` | Memory status, release idle documents (saving only those the user approved), pin/unpin. |
+| `get_skill` | The workflow skills and their reference files, for clients without native skill support. |
 
 ### Rendering *(appearance, scene and decals live-verified on 2023)*
 | Tool | Purpose |
@@ -523,6 +592,13 @@ Defaults are sensible; override via `SOLIDWORKS_*` environment variables or a
 | `max_entities` | `SOLIDWORKS_MAX_ENTITIES` | `2000` | Caps face/edge dumps. |
 | `log_level` | `SOLIDWORKS_LOG_LEVEL` | `INFO` | |
 | `state_dir` | `SOLIDWORKS_MCP_STATE_DIR` | `%LOCALAPPDATA%\solidworks-mcp\executions` | CAD-plan checkpoints. |
+| `memory_guard` | `SOLIDWORKS_MEMORY_GUARD` | `true` | Close idle, saved documents when memory is low. |
+| `memory_min_free_mb` | `SOLIDWORKS_MEMORY_MIN_FREE_MB` | `2048` | Low-memory threshold (RAM or commit, whichever is lower). |
+| `memory_min_free_percent` | `SOLIDWORKS_MEMORY_MIN_FREE_PERCENT` | `10` | Also low below this share of RAM. |
+| `memory_critical_free_mb` | `SOLIDWORKS_MEMORY_CRITICAL_FREE_MB` | `1024` | Below this, heavy operations are refused with `MEMORY_LOW`. |
+| `memory_save_policy` | `SOLIDWORKS_MEMORY_SAVE_POLICY` | `ask` | Unsaved documents: `ask` the user, `auto`-save those with a path, or `never`. |
+| `memory_lease_seconds` | `SOLIDWORKS_MEMORY_LEASE_SECONDS` | `900` | Documents another agent used this recently are never closed. |
+| `memory_max_open_documents` | `SOLIDWORKS_MEMORY_MAX_OPEN_DOCUMENTS` | `0` | Close idle saved documents above this count (0 = off). |
 
 Logging goes to a rotating file only — stdout is the MCP transport and must stay clean.
 
@@ -540,6 +616,7 @@ uv run pytest                             # offline suite; live tests are skippe
 uv run ruff check .
 uv run ruff format --check .
 uv run python scripts/gen_tool_docs.py    # regenerate docs/tools.md after changing a tool
+uv run python scripts/gen_skill_refs.py   # regenerate the cad-plans op references after changing an op
 ```
 
 * **Tests.** Markers `windows`, `solidworks`, `photoview`, `sw_license` and `live` skip
@@ -558,21 +635,31 @@ uv run python scripts/gen_tool_docs.py    # regenerate docs/tools.md after chang
   * complexity limit 15;
   * the few pre-existing, live-verified functions over the limit carry a commented
     `noqa: C901`.
-* **CI** (`.github/workflows/ci.yml`): Ubuntu and Windows × Python 3.10 and 3.12, running
-  `uv sync --locked`, ruff check, ruff format check and pytest. No job needs SolidWorks.
+* **CI** (`.github/workflows/ci.yml`):
+  * Ubuntu and Windows × Python 3.10 and 3.12: `uv sync --locked`, ruff check, ruff format
+    check and pytest;
+  * the installers: linted (shellcheck, PSScriptAnalyzer), then run end to end on Windows,
+    Ubuntu and macOS against a throwaway home directory.
+  * No job needs SolidWorks.
+* **Contributor guide.** [AGENTS.md](AGENTS.md) lists the invariants and how to add a tool,
+  a DSL op or a skill.
 * **Benchmarks.** `benchmarks/` holds the token comparison and a live timing runner
   (`uv sync --group bench`).
 
 ```
 src/solidworks_mcp/
 ├── server.py            MCP tool definitions and dispatch
+├── cli.py               solidworks-mcp: server (no args), install, uninstall, doctor, skills
 ├── config.py            Settings resolution
+├── memory.py            Memory guard: probes, open-document ledger, cross-agent leases
+├── installer/           MCP client registration and native skill install
+├── skills/              The seven workflow skills (+ Skills over MCP, prompts, get_skill)
 ├── com/                 STA thread, compat layer, selection, constants, enums, finder
 ├── ops/                 documents, sketches, features, sheetmetal, drawings, assemblies,
 │                        mates, exploded, rendering, addins, definitions, analysis, scripting
 ├── dsl/                 CAD plan parser, schema, expressions, normalizer, IR, planner,
-│                        selectors, registry, compiler
-├── execution/           runner, checkpoints, reconcile (resume), verifier, selector resolution
+│                        selectors, registry, compiler, generators, projects, layout
+├── execution/           runner, project runner, checkpoints, reconcile (resume), verifier
 └── util/                units, result envelope
 ```
 
@@ -580,8 +667,9 @@ src/solidworks_mcp/
 
 ## Known limitations
 
-- **Windows only**, and requires a local SolidWorks installation. The COM API has no
-  remote or headless mode.
+- **Live CAD is Windows only**, and requires a local SolidWorks installation. The COM API
+  has no remote or headless mode. On Linux and macOS the server runs offline: plans,
+  projects, skills and dry runs work; CAD tools report SolidWorks as unavailable.
 - **A modal dialog blocks the call it lands in.** The server suppresses the
   "enter dimension value" popup where it can verify the toggle index, but a license
   prompt or rebuild-error dialog will time out the current tool call. The worker

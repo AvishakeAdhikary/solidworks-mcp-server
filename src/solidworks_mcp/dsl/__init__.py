@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from .compiler import compile_plan
 from .errors import DslError
+from .expand import expand_plan
 from .ir import PlanIR
 from .normalizer import PlanInvalid, normalize
 from .parser import load_plan
@@ -27,6 +28,7 @@ __all__ = [
     "PlanIR",
     "PlanInvalid",
     "compile_plan",
+    "expand_plan",
     "inspect",
     "load_plan",
     "normalize",
@@ -37,14 +39,26 @@ __all__ = [
 
 def prepare(plan) -> tuple[PlanIR, list[CompiledStep]]:
     """Parse, validate, order and compile ``plan``. Raises :class:`DslError`."""
-    ir = order_plan(normalize(load_plan(plan)))
+    ir = order_plan(normalize(expand_plan(load_plan(plan))))
     return ir, compile_plan(ir)
 
 
 def inspect(plan, verbose: bool = False) -> dict:
-    """Everything ``inspect_cad_plan`` reports. Never raises for plan problems."""
+    """Everything ``inspect_cad_plan`` reports. Never raises for plan problems.
+
+    A plan file path or a project (top-level ``documents:``) is inspected as a
+    project would be by ``inspect_cad_plan``.
+    """
+    from . import project
+
     try:
-        ir, steps = prepare(plan)
+        raw, base_dir = project.load_source(plan)
+    except DslError:
+        raw, base_dir = None, None  # reported by prepare() below
+    if raw is not None and project.is_project(raw):
+        return project.inspect_project(raw, base_dir, verbose)
+    try:
+        ir, steps = prepare(raw if raw is not None else plan)
     except DslError as exc:
         problems = exc.details.get("problems") or [exc.as_problem()]
         return {"valid": False, "problems": problems}

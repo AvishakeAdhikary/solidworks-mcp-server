@@ -4,12 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solidworks-mcp"
-version = "1.0.0"
-description = "MCP server for SolidWorks 2018-2027 via pure-Python COM automation"
+version = "1.1.0"
+description = "MCP server for SolidWorks 2018-2027: CAD plans, multi-document projects and workflow skills over pure-Python COM automation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-keywords = ["solidworks", "mcp", "cad", "com", "automation"]
+authors = [{ name = "Avishake Adhikary" }]
+maintainers = [{ name = "Avishake Adhikary" }]
+keywords = ["solidworks", "mcp", "model-context-protocol", "cad", "com", "automation", "agent-skills"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
@@ -29,8 +31,15 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/AvishakeAdhikary/solidworks-mcp-server"
+Repository = "https://github.com/AvishakeAdhikary/solidworks-mcp-server"
+Issues = "https://github.com/AvishakeAdhikary/solidworks-mcp-server/issues"
+Documentation = "https://github.com/AvishakeAdhikary/solidworks-mcp-server/tree/main/docs"
+
 [project.scripts]
-solidworks-mcp = "solidworks_mcp.server:main"
+# No arguments: the stdio MCP server. Subcommands: install, uninstall, doctor, skills.
+solidworks-mcp = "solidworks_mcp.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -88,6 +97,10 @@ ignore = [
     # zip() over polyline point runs is intentionally pairwise-truncating.
     "B905",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# One-line example plans per op read best unwrapped; they are data, not code.
+"src/solidworks_mcp/dsl/describe.py" = ["E501"]
 
 [tool.ruff.lint.mccabe]
 # New code stays under this. The handful of pre-existing, live-verified dispatch

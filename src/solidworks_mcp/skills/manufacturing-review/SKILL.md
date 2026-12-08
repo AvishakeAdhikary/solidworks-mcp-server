@@ -1,16 +1,73 @@
 ---
 name: manufacturing-review
-description: Review SolidWorks parts, sheet-metal designs, assemblies, and drawings for manufacturing questions. Use for evidence-based DFM feedback and production handoff checks.
+description: Review SolidWorks parts, sheet metal, assemblies and drawings for manufacturability with read-only evidence gathered in one batch. Use for DFM feedback, process questions and production handoff checks.
 ---
 
 # Manufacturing review
 
-Act as a manufacturing/process reviewer, not an automatic manufacturability certifier. First identify the intended process, material, stock, machine limits, critical dimensions, finish, and production volume; state when these inputs are missing.
+## Routing (strict, in this order)
 
-- Prefer read-only inspection with `analyze_model`, `analyze_drawing`, and `analyze_assembly`. Review sheet-metal features and flat-pattern drawing views when relevant.
-- Report each finding with the geometry/drawing evidence, its likely process impact, severity, and a suggested question or change. Separate measured facts from assumptions.
-- Do not infer material properties, tool access, tolerances, bend feasibility, weldability, or regulatory compliance from geometry alone.
-- Do not modify the source design during a review. If the user asks for a proposed change, return it as a plan for approval or as a separate output document.
-- Hand off unresolved requirements to the design engineer and validated drawing changes to the drawing-release workflow.
+1. **`run_batch`**: all read-only evidence (model, sheet metal, assembly and drawing
+   analysis) in one call. A review never modifies the source.
+2. **`execute_cad_plan`**: only for an approved change, written as a plan (or a
+   separate output document such as a flat-pattern DXF).
+3. **A single typed tool**: one isolated follow-up measurement.
+4. **`execute_python`, last resort**: a custom read-only inspection no tool provides.
+   State the gap first.
 
-Use `execute_python` only for a custom inspection that the analysis tools do not provide. Keep it read-only where possible; it executes with server privileges and offers no plan rollback or resume.
+## Inputs to establish
+
+Before judging anything, establish:
+
+* the process (machining, sheet metal, casting, molding, additive, welding);
+* the material and stock, the machine and tool limits;
+* critical dimensions and finish;
+* production volume.
+
+State which of these are missing. You are a reviewer, not a manufacturability certifier.
+
+## Evidence in one call
+
+```json
+[{"id": "summary", "tool": "analyze_model", "args": {"analysis_type": "summary"}},
+ {"id": "features", "tool": "analyze_model", "args": {"analysis_type": "features"}},
+ {"id": "holes", "tool": "analyze_model", "args": {"analysis_type": "faces", "select": {"type": "cylindrical", "count": "all"}}},
+ {"id": "bodies", "tool": "analyze_model", "args": {"analysis_type": "bodies"}},
+ {"id": "configs", "tool": "analyze_model", "args": {"analysis_type": "configurations"}}]
+```
+
+* Sheet metal: also read the feature tree for bend radius and K-factor, and use
+  `analyze_drawing` on a flat-pattern view when one exists.
+* Assemblies: `analyze_assembly(analysis_type="components_flat")` for the bill of
+  materials and `mate_diagnostics`.
+* Drawings: `analyze_drawing` for dimension coverage of critical features.
+
+## Findings
+
+For each finding give:
+
+* the evidence (feature or face, measured value);
+* the likely process impact;
+* the severity;
+* a question or a proposed change.
+
+Keep measured facts separate from assumptions. Do not infer any of these from geometry
+alone:
+
+* material properties;
+* tool access or bend feasibility;
+* weldability, tolerances or regulatory compliance.
+
+## Proposing changes
+
+* Return a proposed change as a CAD plan for approval, for example `dimension` ops on
+  named dimensions, or an `edit` op to suppress a feature. Run it only when the user
+  approves, on a copy or a new revision.
+* Hand unresolved requirements to the design engineer (`part-design`), and drawing
+  changes to `drawing-release`.
+
+## Last resort: execute_python
+
+Only for a custom read-only inspection no analysis tool provides (e.g. a draft-angle
+scan). Name the gap, keep it read-only, and report the exact query. It runs with server
+privileges and has no rollback.

@@ -6,8 +6,7 @@ coordinates picks *the nearest* entity within a tolerance, which is fine for a
 lone face on a cube and unusable for a concave inner corner, a small-radius
 fillet edge, or a revolve end-cap where several faces meet near one point.
 
-The fix -- carried over from the C# reference implementation and generalised
-here -- is **stable index selection**: enumerate solid bodies in a deterministic
+The fix is **stable index selection**: enumerate solid bodies in a deterministic
 order, flatten their faces/edges, and select the i-th entity object directly via
 ``IEntity.Select4``. Because :func:`flatten_faces` and :func:`flatten_edges` are
 the *same* enumeration the analysis tools report indices from, an index handed

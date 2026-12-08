@@ -1,0 +1,72 @@
+# A base plate with a 4 x 3 grid of mounting holes, one center bore and a
+# repeat-generated row of slots -- no per-hole feature written by hand.
+#   inspect_cad_plan(plan) / execute_cad_plan(plan, dry_run=true) / execute_cad_plan(plan)
+version: 1
+document: {type: part, mode: new, name: Base_Plate}
+units: mm
+parameters:
+  width: 200
+  depth: 150
+  thickness: 10
+  pitch_x: 40
+  pitch_y: 40
+  margin: 40
+features:
+  - id: Plate_Sketch
+    op: sketch
+    plane: front
+    entities:
+      - {type: rectangle, x1: 0, y1: 0, x2: $width, y2: $depth}
+    dimensions:
+      - {at: [$width / 2, 0], value: $width}
+      - {at: [0, $depth / 2], value: $depth}
+  - {id: Base_Plate, op: extrude, profile: Plate_Sketch, depth: $thickness}
+
+  # One Hole feature, patterned into a row of 4, then the row into 3 rows: a
+  # 4 x 3 grid (a pattern of a pattern is the portable way to build a grid).
+  - id: Mount_Hole
+    op: hole
+    on: {of: Base_Plate, select: front}
+    at: [$margin, $margin, $thickness]
+    diameter: 6.6
+    through_all: true
+  - id: Mount_Hole_Row
+    op: pattern
+    type: linear
+    features: [Mount_Hole]
+    direction: X
+    count: 4
+    spacing: $pitch_x
+  - id: Mount_Hole_Grid
+    op: pattern
+    type: linear
+    features: [Mount_Hole_Row]
+    direction: Y
+    count: 3
+    spacing: $pitch_y
+
+  - id: Center_Bore_Sketch
+    op: sketch
+    on: {of: Base_Plate, select: front}
+    entities:
+      - {type: circle, cx: $width / 2, cy: $depth / 2, radius: 12.5}
+  - {id: Center_Bore, op: cut, profile: Center_Bore_Sketch, through_all: true}
+
+  # A generator: three slot sketches and cuts, Slot_1..Slot_3.
+  - repeat: {count: 3, as: i, start: 1}
+    features:
+      - id: "Slot_{i}_Sketch"
+        op: sketch
+        on: {of: Base_Plate, select: front}
+        entities:
+          - {type: slot, x1: 20 + 50 * $i, y1: $depth - 15, x2: 40 + 50 * $i, y2: $depth - 15, radius: 3}
+      - {id: "Slot_{i}", op: cut, profile: "Slot_{i}_Sketch", through_all: true}
+
+  - id: Plate_Corners
+    op: fillet
+    radius: 5
+    edges: {of: Base_Plate, type: straight, direction: z, count: all}
+  - {id: Plate_Material, op: material, material: "6061 Alloy"}
+verification:
+  rebuild: true
+  expect: {bodies: 1}

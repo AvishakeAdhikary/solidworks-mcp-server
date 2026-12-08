@@ -52,6 +52,9 @@ class OpSpec:
     #: Extra references in the args and the kind each must produce:
     #: ``args -> {plan id: "component" | "feature" | ...}``.
     refs: Callable[[Mapping], dict[str, str]] | None = None
+    #: Names that are *either* a plan id or an existing tree name. Those that turn
+    #: out to be plan ids become ordering dependencies; the rest pass through.
+    soft_refs: Callable[[Mapping], list[str]] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +160,10 @@ class SketchOp(FeatureBase):
     plane: StrictStr | None = None
     on: SelectorSpec | None = None
     entities: list[Any] = Field(min_length=1)
+    #: ``[{type: horizontal|coincident|..., points: [[x, y], ...], entity_types?}]``.
+    constraints: list[Any] | None = None
+    #: ``[{at: [x, y], value: <length>, angle?: false, label_offset?: [dx, dy]}]``.
+    dimensions: list[Any] | None = None
 
     @model_validator(mode="after")
     def _one_support(self):
@@ -172,7 +179,84 @@ def _compile_sketch(node: FeatureNode, state: CompileState) -> tuple[list[OpCall
         open_call = OpCall("sketches.create_sketch", {"face_index": SelectorArg("on")})
     state.open_sketch = node.id
     entities = OpCall("sketches.add_entities", {"entities": list(node.args["entities"]), "unit": "m"})
-    return [open_call, entities], 0
+    calls = [open_call, entities]
+    for constraint in node.args.get("constraints") or ():
+        kwargs = {
+            "constraint_type": constraint["type"],
+            "points": [list(p) for p in constraint["points"]],
+            "entity_types": list(constraint["entity_types"]) if constraint.get("entity_types") else None,
+            "unit": "m",
+        }
+        calls.append(OpCall("sketches.add_constraint", kwargs))
+    for dimension in node.args.get("dimensions") or ():
+        kwargs = {
+            "point": list(dimension["at"]),
+            "value": dimension["value"],
+            "label_offset": list(dimension["label_offset"]) if dimension.get("label_offset") else None,
+            "is_angle": dimension["angle"],
+            "unit": "m",
+        }
+        calls.append(OpCall("sketches.add_dimension", kwargs))
+    return calls, 0
+
+
+def _normalize_constraints(raw: list, convert: Callable, path: str) -> list[dict]:
+    out = []
+    for index, record in enumerate(raw):
+        where = f"{path}[{index}]"
+        if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+            raise DslError("DSL_SCHEMA_INVALID", "Each constraint needs a type.", path=where)
+        unknown = sorted(set(record) - {"type", "points", "entity_types"})
+        if unknown:
+            raise DslError("DSL_SCHEMA_INVALID", f"Unknown field(s) {', '.join(unknown)}.", path=where)
+        points = record.get("points")
+        if not isinstance(points, list) or not points:
+            raise DslError("DSL_SCHEMA_INVALID", "points must list one [x, y] per entity.", path=where)
+        converted = []
+        for i, point in enumerate(points):
+            if not isinstance(point, list) or len(point) != 2:
+                raise DslError("DSL_SCHEMA_INVALID", "Each point is [x, y].", path=f"{where}.points[{i}]")
+            converted.append([convert(v, "length", f"{where}.points[{i}][{j}]") for j, v in enumerate(point)])
+        entry = {"type": record["type"], "points": converted}
+        if record.get("entity_types") is not None:
+            if not isinstance(record["entity_types"], list):
+                raise DslError("DSL_SCHEMA_INVALID", "entity_types must be a list.", path=where)
+            entry["entity_types"] = [str(t) for t in record["entity_types"]]
+        out.append(entry)
+    return out
+
+
+def _normalize_dimensions(raw: list, convert: Callable, path: str) -> list[dict]:
+    out = []
+    for index, record in enumerate(raw):
+        where = f"{path}[{index}]"
+        if not isinstance(record, dict):
+            raise DslError("DSL_SCHEMA_INVALID", "Each dimension must be a mapping.", path=where)
+        unknown = sorted(set(record) - {"at", "value", "angle", "label_offset"})
+        if unknown:
+            raise DslError("DSL_SCHEMA_INVALID", f"Unknown field(s) {', '.join(unknown)}.", path=where)
+        is_angle = _require_bool(record.get("angle", False), f"{where}.angle")
+        at = record.get("at")
+        if not isinstance(at, list) or len(at) != 2:
+            raise DslError("DSL_SCHEMA_INVALID", "at is the [x, y] pick point.", path=f"{where}.at")
+        if "value" not in record:
+            raise DslError("DSL_SCHEMA_INVALID", "A dimension needs 'value'.", path=f"{where}.value")
+        entry = {
+            "at": [convert(v, "length", f"{where}.at[{i}]") for i, v in enumerate(at)],
+            "value": convert(record["value"], "angle" if is_angle else "length", f"{where}.value"),
+            "angle": is_angle,
+        }
+        offset = record.get("label_offset")
+        if offset is not None:
+            if not isinstance(offset, list) or len(offset) != 2:
+                raise DslError(
+                    "DSL_SCHEMA_INVALID", "label_offset is [dx, dy].", path=f"{where}.label_offset"
+                )
+            entry["label_offset"] = [
+                convert(v, "length", f"{where}.label_offset[{i}]") for i, v in enumerate(offset)
+            ]
+        out.append(entry)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +709,12 @@ REGISTRY: dict[str, OpSpec] = {
         result_key="sketch",
         summary="Open a sketch on a plane or a selected face and draw entities into it.",
         selectors={"on": "faces"},
-        normalize={"entities": _normalize_entities},
+        normalize={
+            "entities": _normalize_entities,
+            "constraints": _normalize_constraints,
+            "dimensions": _normalize_dimensions,
+        },
+        soft_refs=lambda args: [args["plane"]] if args.get("plane") else [],
     ),
 }
 for _name in ("extrude", "cut"):
@@ -703,7 +792,7 @@ REGISTRY.update(
             compile=_compile_save,
             result_key=None,
             summary="Save the document (in place, or to path).",
-            doc_types=_ANY,
+            doc_types=_ANY | {"drawing"},
         ),
         "appearance": OpSpec(
             name="appearance",
@@ -769,6 +858,16 @@ REGISTRY.update(
         ),
     }
 )
+
+
+def _register_extra() -> None:
+    from . import ops_extra
+
+    for name, spec in ops_extra.specs().items():
+        REGISTRY.setdefault(name, spec)
+
+
+_register_extra()
 
 
 def get(op) -> OpSpec:

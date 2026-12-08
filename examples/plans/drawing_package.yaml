@@ -1,0 +1,47 @@
+# A release package for one part: the model, its drawing (three standard views,
+# model dimensions, center marks, a note) and STEP + PDF exports -- one call.
+#   inspect_cad_plan(plan) / execute_cad_plan(plan, dry_run=true) / execute_cad_plan(plan)
+version: 1
+project: {name: Bracket, code: BRK, revision: B}
+units: mm
+parameters: {width: 80, depth: 60, thickness: 8}
+documents:
+  - id: bracket
+    name: Mounting Bracket
+    properties: {Material: "AISI 304", Finish: "Bead blast"}
+    exports: [STEP]
+    plan:
+      features:
+        - id: Bracket_Sketch
+          op: sketch
+          plane: front
+          entities:
+            - {type: rectangle, x1: 0, y1: 0, x2: $width, y2: $depth}
+        - {id: Bracket_Plate, op: extrude, profile: Bracket_Sketch, depth: $thickness}
+        - id: Bracket_Hole
+          op: hole
+          on: {of: Bracket_Plate, select: front}
+          at: [$width / 2, $depth / 2, $thickness]
+          diameter: 10
+          through_all: true
+        - id: Bracket_Corners
+          op: fillet
+          radius: 6
+          edges: {of: Bracket_Plate, type: straight, direction: z, count: all}
+        - {id: Bracket_Material, op: material, material: "AISI 304"}
+
+  - id: bracket_drawing
+    drawing_of: bracket
+    exports: [PDF]
+    plan:
+      features:
+        - {id: Front_View, op: view, view: front, position: [100, 150], scale: 1}
+        - {id: Top_View, op: view, view: top, position: [100, 60], scale: 1}
+        - {id: Right_View, op: view, view: right, position: [220, 150], scale: 1}
+        - {id: Model_Dimensions, op: annotate, action: model_dimensions}
+        - {id: Center_Marks, op: annotate, action: center_marks}
+        - id: Finish_Note
+          op: annotate
+          action: note
+          text: "BREAK ALL SHARP EDGES 0.5 MAX. FINISH: BEAD BLAST."
+          point: [30, 20]

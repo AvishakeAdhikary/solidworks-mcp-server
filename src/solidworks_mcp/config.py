@@ -74,6 +74,33 @@ class Config:
     #: off Windows).
     state_dir: str = ""
 
+    # -- memory guard (see memory.py) -----------------------------------------
+
+    #: Watch free system memory and close idle, saved documents when it runs low.
+    memory_guard: bool = True
+
+    #: Below this much free physical memory (or free commit), act.
+    memory_min_free_mb: int = 2048
+
+    #: ... or below this share of total physical memory.
+    memory_min_free_percent: float = 10.0
+
+    #: Below this, refuse operations that load more data (open, new, insert,
+    #: plans) instead of letting SolidWorks or the OS run out of memory.
+    memory_critical_free_mb: int = 1024
+
+    #: Documents with unsaved changes when memory is low: ``ask`` (report them for
+    #: the user to confirm), ``auto`` (save the ones with a path, then close) or
+    #: ``never`` (report only, never offer).
+    memory_save_policy: str = "ask"
+
+    #: A document another agent's server process used this recently is never
+    #: closed by this one.
+    memory_lease_seconds: float = 900.0
+
+    #: Close idle, saved documents beyond this many open ones. 0 disables.
+    memory_max_open_documents: int = 0
+
     _source: str = field(default="defaults", repr=False)
 
     def numeric_log_level(self) -> int:
@@ -106,6 +133,13 @@ _ENV_MAP = {
     "precision": ("SOLIDWORKS_PRECISION", int),
     "max_entities": ("SOLIDWORKS_MAX_ENTITIES", int),
     "state_dir": ("SOLIDWORKS_MCP_STATE_DIR", str),
+    "memory_guard": ("SOLIDWORKS_MEMORY_GUARD", "bool"),
+    "memory_min_free_mb": ("SOLIDWORKS_MEMORY_MIN_FREE_MB", int),
+    "memory_min_free_percent": ("SOLIDWORKS_MEMORY_MIN_FREE_PERCENT", float),
+    "memory_critical_free_mb": ("SOLIDWORKS_MEMORY_CRITICAL_FREE_MB", int),
+    "memory_save_policy": ("SOLIDWORKS_MEMORY_SAVE_POLICY", str),
+    "memory_lease_seconds": ("SOLIDWORKS_MEMORY_LEASE_SECONDS", float),
+    "memory_max_open_documents": ("SOLIDWORKS_MEMORY_MAX_OPEN_DOCUMENTS", int),
 }
 
 _TRUTHY = {"1", "true", "yes", "on"}

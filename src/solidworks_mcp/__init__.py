@@ -6,7 +6,7 @@ pure Python, with no version-locked interop assemblies. Supports SolidWorks 2018
 through 2027 from one codebase.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 #: SolidWorks releases this server is built and tested against. The compatibility
 #: layer resolves API differences at runtime rather than at build time, so newer

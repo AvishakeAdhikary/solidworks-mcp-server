@@ -6,9 +6,10 @@ operation onto the STA COM thread, wrap the outcome in the standard envelope. Th
 ``@tool`` decorator does the marshalling and error handling so each tool body stays
 about the SolidWorks work.
 
-Tool inventory (41 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
+Tool inventory (54 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
 into one batch ``add_sketch_entities``, six drawing tools into two, and separate
-extrude/cut/revolve/sweep/loft tools into one ``extrude_feature``):
+extrude/cut/revolve/sweep/loft tools into one ``extrude_feature``). The tests list
+every name (``tests/test_tool_surface.py``); ``docs/tools.md`` is generated:
 
 ======================  ==========================================================
 Connection              ``connect_solidworks``, ``get_solidworks_info``, ``set_units``
@@ -26,11 +27,15 @@ Features                ``extrude_feature``, ``add_edge_feature``, ``create_rib`
 Sheet metal             ``sheet_metal_feature``
 Drawings                ``create_drawing_view``, ``annotate_drawing``
 Assemblies              ``insert_component``, ``add_mate``, ``analyze_assembly``,
-                        ``save_body_as_part``
+                        ``save_body_as_part``, ``exploded_view``
 Analysis                ``analyze_model``, ``analyze_drawing``, ``get_selection``,
                         ``compare_documents``
+Rendering               ``appearance``, ``scene``, ``decal``, ``render``
+Add-ins                 ``add_addin``, ``remove_addin``
 Scripting               ``execute_python``, ``run_macro``
-CAD plans               ``inspect_cad_plan``, ``execute_cad_plan``
+CAD plans               ``inspect_cad_plan``, ``execute_cad_plan``, ``describe_cad_ops``,
+                        ``run_batch``
+Memory and skills       ``manage_memory``, ``get_skill``
 ======================  ==========================================================
 """
 
@@ -40,7 +45,9 @@ import functools
 import json
 import logging
 import logging.handlers
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +57,10 @@ from . import dsl
 from .com import constants as swconst
 from .com.connection import SolidWorksSession
 from .config import load_config
+from .dsl import project as dsl_project
 from .execution import CheckpointStore, Runner
+from .execution.project import ProjectRunner, ProjectStore, is_project_execution
+from .memory import MemoryGuard
 from .ops import (
     addins,
     analysis,
@@ -64,7 +74,12 @@ from .ops import (
     sheetmetal,
     sketches,
 )
-from .skills import SkillsCatalogExtension, register_skill_resources
+from .skills import (
+    SkillsCatalogExtension,
+    register_skill_prompts,
+    register_skill_resources,
+    server_instructions,
+)
 from .util import result as R
 from .util import units
 
@@ -75,37 +90,19 @@ SESSION = SolidWorksSession(CONFIG)
 CONVERTER = units.UnitConverter(CONFIG.default_unit)
 CHECKPOINTS = CheckpointStore(CONFIG.state_dir or None)
 RUNNER = Runner(SESSION, CHECKPOINTS)
+GUARD = MemoryGuard(CONFIG)
+PROJECTS = ProjectRunner(SESSION, RUNNER, ProjectStore(CHECKPOINTS), GUARD)
+#: Plans and projects run one at a time per server process, so concurrent
+#: sub-agents sharing this server cannot interleave their steps.
+RUN_LOCK = threading.RLock()
 
 mcp = MCPServer(
     "solidworks",
-    instructions=(
-        "Drives SolidWorks on this machine through its COM API. Works with SolidWorks "
-        "2018 through 2027 (live-verified on 2023).\n\n"
-        "Typical part workflow: new_document -> create_sketch -> add_sketch_entities -> "
-        "extrude_feature -> add_edge_feature -> save_document.\n\n"
-        "Selecting geometry: prefer INDICES over coordinates. Run "
-        "analyze_model(analysis_type='faces') or ('edges') to get stable indices, then pass "
-        "them to create_sketch(face_index=...), add_edge_feature(edge_indices=[...]) and so on. "
-        "Coordinate picks are ambiguous wherever faces or edges meet. If the user has clicked "
-        "geometry in the SolidWorks window, get_selection maps their click to the same indices.\n\n"
-        "Units: lengths default to millimetres and every tool takes an optional `unit`. Angles "
-        "are always in degrees. Analysis results report SI values alongside display units.\n\n"
-        "Multi-step parts: write a YAML plan and send it to execute_cad_plan in one call "
-        "(check it first with inspect_cad_plan, which never touches SolidWorks). Faces and "
-        "edges can be selected by meaning, e.g. on: {of: base, select: top}.\n\n"
-        "Prefer execute_cad_plan for multi-step work expressible in the CAD DSL. Use "
-        "execute_python only as an escape hatch for API operations or queries not covered "
-        "by the tools or DSL; it executes arbitrary Python with server-process privileges "
-        "and has no plan checkpoints or resume support.\n\n"
-        "Workflow skills are available for part design, assembly integration, drawing "
-        "release, manufacturing review, quality validation, and CAD administration. "
-        "Load a relevant skill when the host supports Skills over MCP.\n\n"
-        "Every tool returns JSON with an `ok` flag; failures carry `error.code` and an "
-        "`error.hint` naming the next action."
-    ),
+    instructions=server_instructions(),
     extensions=[SkillsCatalogExtension()],
 )
 register_skill_resources(mcp)
+register_skill_prompts(mcp)
 
 
 def _configure_logging() -> None:
@@ -152,10 +149,15 @@ def tool(operation: str, *, needs_connection: bool = True) -> Callable:
                 def run() -> tuple[str, dict]:
                     return func(*args, **kwargs)
 
+                memory = _memory_check(operation) if needs_connection else None
                 message, data = SESSION.com.call(run)
                 state = (
                     SESSION.com.call(documents.doc_state, SESSION, timeout=30.0) if needs_connection else None
                 )
+                if state is not None:
+                    GUARD.touch(state.get("document"), state.get("path"))
+                    if memory:
+                        state["memory"] = memory
                 return R.ok(operation, message, data, state)
             except BaseException as exc:  # noqa: BLE001 - every failure is reported
                 return R.from_exception(operation, exc)
@@ -163,6 +165,56 @@ def tool(operation: str, *, needs_connection: bool = True) -> Callable:
         return wrapper
 
     return decorator
+
+
+def _open_titles() -> set[str]:
+    """Titles of every open document (STA thread)."""
+    from .com import compat
+
+    return {
+        str(compat.pm(d, "GetTitle", default=""))
+        for d in compat.as_list(compat.pm(SESSION.app, "GetDocuments", default=None))
+    }
+
+
+def _close_opened_since(before: set[str]) -> list[str]:
+    """Close documents a read-only tool opened from disk, if unchanged (STA thread).
+
+    Comparing files from disk used to leave both open for the rest of the
+    session -- the commonest way an agent fills memory without noticing.
+    """
+    from .com import compat
+
+    closed = []
+    for doc in compat.as_list(compat.pm(SESSION.app, "GetDocuments", default=None)):
+        title = str(compat.pm(doc, "GetTitle", default=""))
+        if not title or title in before or compat.pm(doc, "GetSaveFlag", default=False):
+            continue
+        if not compat.pm(doc, "Visible", default=True):
+            continue  # a component an open assembly loaded; it goes with its parent
+        try:
+            SESSION.app.CloseDoc(title)
+            closed.append(title)
+        except Exception:  # noqa: BLE001 - cleanup only
+            pass
+    return closed
+
+
+def _memory_check(operation: str) -> dict | None:
+    """The memory guard's pre-call pass (see memory.py). Cheap unless memory is low.
+
+    May close idle, saved documents; raises ``MEMORY_LOW`` for a heavy operation
+    when memory is critical. A guard failure never blocks the tool itself.
+    """
+    try:
+        if not GUARD.needs_attention():
+            return None
+        return SESSION.com.call(GUARD.check, SESSION, operation, timeout=120.0)
+    except R.ToolError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the guard is advisory
+        logger.info("memory guard skipped: %s", exc)
+        return None
 
 
 # ===========================================================================
@@ -2033,13 +2085,19 @@ def compare_documents(
 
     @tool("compare_documents")
     def run() -> tuple[str, dict]:
-        data = analysis.compare_documents(
-            SESSION,
-            document_a,
-            document_b,
-            volume_tolerance_percent=volume_tolerance_percent,
-            area_tolerance_percent=area_tolerance_percent,
-        )
+        before = _open_titles()
+        try:
+            data = analysis.compare_documents(
+                SESSION,
+                document_a,
+                document_b,
+                volume_tolerance_percent=volume_tolerance_percent,
+                area_tolerance_percent=area_tolerance_percent,
+            )
+        finally:
+            closed = _close_opened_since(before)
+        if closed:
+            data["closed_after_compare"] = closed
         return (
             f"{'PASS' if data['passed'] else 'FAIL'} -- topology "
             f"{'matches' if data['topology_matches'] else 'differs'}, "
@@ -2131,7 +2189,11 @@ def inspect_cad_plan(plan: Any, verbose: bool = False) -> str:
     location such as ``features[2].depth``). Use it before ``execute_cad_plan``.
 
     Args:
-        plan: The plan as a YAML (or JSON) string, or as an object. See docs/dsl.md.
+        plan: The plan as a YAML (or JSON) string, an object, or the path of a
+            ``.yaml``/``.yml``/``.json`` file. A top-level ``documents:`` list makes it a
+            **project** (parts, assemblies and drawings in one plan, with ``@doc``
+            references, families and industry-standard naming); the report then
+            includes the resolved layout and every file path. See docs/dsl.md.
             Minimal example::
 
                 version: 1
@@ -2145,7 +2207,18 @@ def inspect_cad_plan(plan: Any, verbose: bool = False) -> str:
             calls each feature compiles to.
     """
     try:
-        report = dsl.inspect(plan, verbose)
+        raw, base_dir = dsl_project.load_source(plan)
+        if dsl_project.is_project(raw):
+            report = dsl_project.inspect_project(raw, base_dir, verbose)
+            if report["valid"]:
+                message = (
+                    f"Project is valid: {len(report['documents'])} documents, {report['calls']} ops calls, "
+                    f"layout {report['layout']['source']} at {report['layout']['root']}."
+                )
+            else:
+                message = f"Project is invalid: {len(report['problems'])} problem(s)."
+            return R.ok("inspect_cad_plan", message, report)
+        report = dsl.inspect(raw, verbose)
     except BaseException as exc:  # noqa: BLE001
         return R.from_exception("inspect_cad_plan", exc)
     if report["valid"]:
@@ -2163,7 +2236,13 @@ def execute_cad_plan(
     resume_from: str | None = None,
     verbose: bool = False,
 ) -> str:
-    """Build a part from a YAML CAD plan in one call.
+    """Build parts, assemblies and drawings from a YAML CAD plan in one call.
+
+    The default route for any multi-step modeling: one call instead of one per
+    feature. ``plan`` may be a single-document plan, a **project** (top-level
+    ``documents:``: several parts, assemblies and drawings, ordered by their
+    ``@doc`` references, saved with industry-standard names, closed when no
+    longer needed), or a path to either. ``describe_cad_ops`` lists every op.
 
     Each feature runs as one step through the same code the individual tools use;
     created features are renamed to their plan ``id``. On failure the run stops,
@@ -2172,17 +2251,21 @@ def execute_cad_plan(
     plus an ``execution_id`` to resume from after fixing the cause.
 
     Args:
-        plan: The plan (YAML/JSON string or object), as for ``inspect_cad_plan``.
+        plan: The plan or project (YAML/JSON string, object, or file path), as for
+            ``inspect_cad_plan``.
         dry_run: Validate and compile only; SolidWorks is not touched.
         verify: After the run, rebuild and check errors, that every feature is
             present, and the plan's ``verification.expect`` (bodies, volume).
         resume_from: An ``execution_id`` from an earlier partial run of the *same*
-            plan. The model is inspected first: completed steps are skipped, a
-            step that timed out is adopted if it finished.
+            plan (a project's id starts with ``prj-``). The model is inspected first:
+            completed steps are skipped, a step that timed out is adopted if it finished.
         verbose: Add per-step API signatures, timings and the document.
     """
     try:
-        ir, steps = dsl.prepare(plan)
+        raw, base_dir = dsl_project.load_source(plan)
+        if dsl_project.is_project(raw) or is_project_execution(resume_from):
+            return _execute_project(raw, base_dir, dry_run, verify, resume_from, verbose)
+        ir, steps = dsl.prepare(raw)
         if dry_run:
             payload: dict = {
                 "ok": True,
@@ -2198,10 +2281,299 @@ def execute_cad_plan(
                 payload["compiled"] = [step.describe() for step in steps]
             return _compact(payload)
         SESSION.ensure()
-        result = RUNNER.run(ir, steps, verify=verify, resume_from=resume_from, verbose=verbose)
+        memory = _memory_check("execute_cad_plan")
+        with RUN_LOCK:
+            result = RUNNER.run(ir, steps, verify=verify, resume_from=resume_from, verbose=verbose)
+        _touch_active()
+        if memory:
+            result["memory"] = memory
         return _compact({"ok": result.pop("ok"), "op": "execute_cad_plan", **result})
     except BaseException as exc:  # noqa: BLE001 - every failure is reported
         return R.from_exception("execute_cad_plan", exc)
+
+
+def _touch_active() -> None:
+    """Record the active document as used (memory-guard ledger)."""
+    try:
+        state = SESSION.com.call(documents.doc_state, SESSION, timeout=30.0)
+        GUARD.touch(state.get("document"), state.get("path"))
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        pass
+
+
+def _execute_project(raw, base_dir, dry_run: bool, verify: bool, resume_from, verbose: bool) -> str:
+    if not dsl_project.is_project(raw):
+        raise R.ToolError(
+            "RESUME_MISMATCH",
+            f"'{resume_from}' is a project execution, but the plan is not a project.",
+            hint="Resume a project with the same project plan.",
+        )
+    pir = dsl_project.prepare_project(raw, base_dir)
+    if dry_run:
+        payload: dict = {
+            "ok": True,
+            "op": "execute_cad_plan",
+            "status": "dry_run",
+            "kind": "project",
+            "project_id": pir.project_id,
+            "layout": pir.naming.describe(),
+            "order": pir.order,
+            "documents": [d.describe(verbose) for d in pir.ordered()],
+        }
+        if pir.advice:
+            payload["advice"] = pir.advice
+        return _compact(payload)
+    SESSION.ensure()
+    with RUN_LOCK:
+        result = PROJECTS.run(pir, verify=verify, resume_from=resume_from, verbose=verbose)
+    _touch_active()
+    if pir.advice and verbose:
+        result["advice"] = pir.advice
+    return _compact({"ok": result.pop("ok"), "op": "execute_cad_plan", **result})
+
+
+@mcp.tool()
+def describe_cad_ops(ops: Any = None) -> str:
+    """The CAD plan schema, straight from the validator: write plans right first time.
+
+    Never touches SolidWorks. With no argument, lists every op by group (part,
+    sheet_metal, assembly, drawing, output) with a one-line summary. With ``ops``,
+    returns each op's fields (type, unit, required, default), the document types
+    it applies to, and a valid example.
+
+    Args:
+        ops: Op names, e.g. ``["hole", "pattern", "view"]``. Omit for the overview.
+    """
+    from .dsl.describe import describe
+
+    try:
+        names = R.parse_json_arg(ops, "ops", list) if ops else None
+        if isinstance(names, list):
+            names = [str(n) for n in names]
+        data = describe(names)
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("describe_cad_ops", exc)
+    message = f"{len(data['ops'])} op(s) described." if names else "All CAD plan ops, by group."
+    return R.ok("describe_cad_ops", message, data)
+
+
+#: Tools run_batch will not dispatch: itself (no nesting).
+_BATCH_EXCLUDED = frozenset({"run_batch"})
+
+
+@functools.cache
+def _batch_tools() -> dict[str, Callable[..., str]]:
+    """Registered tool name -> the function defined in this module."""
+    try:
+        names = [t.name for t in mcp._tool_manager.list_tools()]
+    except AttributeError:
+        import asyncio
+
+        with ThreadPoolExecutor(max_workers=1) as pool:  # list_tools is async; never nest loops
+            names = [t.name for t in pool.submit(asyncio.run, mcp.list_tools()).result()]
+    return {n: globals()[n] for n in names if n not in _BATCH_EXCLUDED and callable(globals().get(n))}
+
+
+def _lookup(results: dict, ref: str):
+    head, _, rest = ref.partition(".")
+    if head not in results:
+        raise R.ToolError(
+            "BATCH_REF_INVALID", f"$ref '{ref}' names no earlier call.", hint="Give the earlier call an id."
+        )
+    value = results[head]
+    for part in rest.split(".") if rest else ():
+        if isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        elif isinstance(value, dict) and part in value:
+            value = value[part]
+        else:
+            raise R.ToolError("BATCH_REF_INVALID", f"$ref '{ref}': no '{part}' in the earlier result.")
+    return value
+
+
+def _resolve_refs(value, results: dict):
+    if isinstance(value, dict):
+        if set(value) == {"$ref"} and isinstance(value["$ref"], str):
+            return _lookup(results, value["$ref"])
+        return {k: _resolve_refs(v, results) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_refs(v, results) for v in value]
+    return value
+
+
+def _batch_call(table: dict, item, index: int, by_id: dict, entry: dict) -> dict:
+    """Run one run_batch call and return its parsed envelope."""
+    try:
+        if not isinstance(item, dict) or not isinstance(item.get("tool"), str):
+            raise R.ToolError("INVALID_PARAMETER", f"calls[{index}] needs a 'tool' name.")
+        name = item["tool"]
+        entry["tool"] = name
+        if name not in table:
+            raise R.ToolError(
+                "UNKNOWN_TOOL",
+                f"'{name}' is not a tool run_batch can call.",
+                hint=f"Tools: {', '.join(sorted(table))}.",
+            )
+        args = item.get("args") or {}
+        if not isinstance(args, dict):
+            raise R.ToolError("INVALID_PARAMETER", f"calls[{index}].args must be an object.")
+        args = _resolve_refs(args, by_id)
+        payload = json.loads(table[name](**args))
+    except TypeError as exc:
+        payload = json.loads(R.fail("run_batch", "INVALID_PARAMETER", str(exc)))
+    except BaseException as exc:  # noqa: BLE001
+        payload = json.loads(R.from_exception("run_batch", exc))
+    return payload
+
+
+@mcp.tool()
+def run_batch(calls: Any, stop_on_error: bool = True, include_data: bool = True) -> str:
+    """Run several tool calls in one round trip, in order.
+
+    For work a CAD plan cannot express -- analysis, reads, drawings detail,
+    comparisons, add-ins -- chain the calls here instead of making one request
+    each. Modeling belongs in execute_cad_plan.
+
+    Args:
+        calls: ``[{"tool": "analyze_model", "args": {"analysis_type": "mass"}, "id": "mass"}, ...]``.
+            ``id`` is optional; a later call's argument may be ``{"$ref": "mass.data.volume"}``
+            to reuse an earlier result (path into its JSON). Any tool except run_batch.
+        stop_on_error: Stop at the first failing call (default). Otherwise run all.
+        include_data: Return each call's ``data``; set false for a pass/fail summary.
+
+    Returns:
+        ``{ok, results: [{id, tool, ok, message, data?, error?}], state}`` -- only the
+        final document state is returned, once.
+    """
+    try:
+        items = R.parse_json_arg(calls, "calls", list)
+        if not items:
+            raise R.ToolError("MISSING_PARAMETER", "calls is an empty list.")
+        if len(items) > 200:
+            raise R.ToolError("INVALID_PARAMETER", "A batch is limited to 200 calls.", hint="Split it.")
+        table = _batch_tools()
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("run_batch", exc)
+
+    results: list[dict] = []
+    by_id: dict[str, dict] = {}
+    state = None
+    failed = 0
+    for index, item in enumerate(items):
+        call_id = str(item.get("id", index)) if isinstance(item, dict) else str(index)
+        entry: dict = {"id": call_id}
+        payload = _batch_call(table, item, index, by_id, entry)
+        entry["ok"] = bool(payload.get("ok"))
+        if payload.get("message"):
+            entry["message"] = payload["message"]
+        if not entry["ok"]:
+            entry["error"] = payload.get("error")
+            failed += 1
+        elif include_data and payload.get("data") is not None:
+            entry["data"] = payload["data"]
+        if payload.get("state") is not None:
+            state = payload["state"]
+        by_id[call_id] = payload
+        results.append(entry)
+        if not entry["ok"] and stop_on_error:
+            break
+
+    out: dict = {
+        "ok": failed == 0 and len(results) == len(items),
+        "op": "run_batch",
+        "message": f"{len(results) - failed}/{len(items)} call(s) succeeded"
+        + (
+            f"; stopped at call {len(results) - 1}"
+            if failed and stop_on_error and len(results) < len(items)
+            else ""
+        ),
+        "results": results,
+    }
+    if state is not None:
+        out["state"] = state
+    return _compact(out)
+
+
+@mcp.tool()
+def manage_memory(
+    action: str = "status",
+    documents: Any = None,
+    save: Any = None,
+    target_free_mb: float | None = None,
+    dry_run: bool = False,
+) -> str:
+    """Watch and free system memory so SolidWorks and other apps never run out.
+
+    The server already closes idle, saved documents automatically when memory is
+    low, and reports unsaved ones in ``state.memory.needs_confirmation``. Use this
+    to see the picture, or to release documents the user agreed to.
+
+    Args:
+        action: ``status`` (memory, thresholds, open documents and why each is
+            kept), ``release`` (close documents), ``pin`` / ``unpin`` (never close /
+            allow closing a document you still need).
+        documents: Titles or paths for release/pin/unpin. For release, omit to
+            close every eligible idle document.
+        save: Titles or paths of documents with unsaved changes that the **user has
+            approved** saving; they are saved, then closed. Never pass this without
+            asking -- saving overwrites the file.
+        target_free_mb: Release until this much memory is free (default: the
+            configured threshold plus headroom). Ignored when ``documents`` is given.
+        dry_run: Report what release would do without closing anything.
+    """
+
+    @tool("manage_memory")
+    def run() -> tuple[str, dict]:
+        kind = R.one_of(action, "action", {"status", "release", "pin", "unpin"})
+        names = R.parse_json_arg(documents, "documents", list) if documents else None
+        approved = R.parse_json_arg(save, "save", list) if save else None
+        if kind == "status":
+            data = GUARD.status(SESSION)
+            return f"{data['memory']['free_mb']} MB free; {len(data['documents'])} document(s) open.", data
+        if kind in ("pin", "unpin"):
+            if not names:
+                raise R.ToolError("MISSING_PARAMETER", f"{kind} needs documents.")
+            done = GUARD.pin([str(n) for n in names], SESSION, pinned=kind == "pin")
+            return f"{kind.capitalize()}ned {len(done)} document(s).", {kind + "ned": done}
+        data = GUARD.release(
+            SESSION,
+            documents=[str(n) for n in names] if names else None,
+            save=[str(n) for n in approved] if approved else None,
+            target_free_mb=None if names else target_free_mb,
+            dry_run=dry_run,
+        )
+        data["memory"] = GUARD._snapshot(SESSION).describe()
+        return f"Closed {len(data['closed'])} document(s).", data
+
+    return run()
+
+
+@mcp.tool()
+def get_skill(name: str | None = None, file: str | None = None) -> str:
+    """Load a SolidWorks workflow skill: how to do a task in the fewest calls.
+
+    Call this before a multi-step CAD task. With no arguments, lists the skills
+    (name, description, files). With ``name``, returns that skill's instructions;
+    with ``file`` too, one of its reference files (e.g. ``references/part-ops.md``).
+
+    Args:
+        name: Skill name, e.g. ``part-design`` or ``cad-plans``.
+        file: A file inside the skill, from the listing. Defaults to SKILL.md.
+    """
+    from . import skills as skill_catalog
+
+    try:
+        if not name:
+            items = skill_catalog.catalog()
+            return R.ok("get_skill", f"{len(items)} skills.", {"skills": items})
+        data = skill_catalog.read_skill(name, file)
+    except KeyError as exc:
+        return R.fail(
+            "get_skill", "SKILL_NOT_FOUND", str(exc.args[0]), hint="Call get_skill() to list skills."
+        )
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("get_skill", exc)
+    return R.ok("get_skill", f"Skill {data['skill']}/{data['file']}.", data)
 
 
 # ===========================================================================

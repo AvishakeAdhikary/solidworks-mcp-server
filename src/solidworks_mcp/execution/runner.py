@@ -25,8 +25,18 @@ from ..com import compat
 from ..com.compat import pm
 from ..dsl.errors import DslError
 from ..dsl.ir import PlanIR
-from ..dsl.steps import CompiledStep, NodeName, OpCall, SelectorArg
-from ..ops import assemblies, documents, features, rendering, sheetmetal, sketches
+from ..dsl.steps import CompiledStep, NodeName, OpCall, RefName, SelectorArg, StepResult
+from ..ops import (
+    assemblies,
+    documents,
+    drawings,
+    exploded,
+    features,
+    rendering,
+    scripting,
+    sheetmetal,
+    sketches,
+)
 from ..util.result import ToolError
 from . import reconcile, resolve, verifier
 from .checkpoint import DONE, FAILED, PENDING, UNKNOWN, CheckpointStore, ExecutionRecord, NodeRecord
@@ -48,6 +58,26 @@ TARGETS: dict[str, Callable[..., dict]] = {
     "sheetmetal.sheet_metal_feature": sheetmetal.sheet_metal_feature,
     "assemblies.insert_component": assemblies.insert_component,
     "assemblies.add_mate": assemblies.add_mate,
+    # The full-coverage op set (dsl/ops_extra.py); all existing ops functions.
+    "sketches.add_constraint": sketches.add_constraint,
+    "sketches.add_dimension": sketches.add_dimension,
+    "features.create_rib": features.create_rib,
+    "features.create_hole": features.create_hole,
+    "features.add_reference_geometry": features.add_reference_geometry,
+    "features.create_pattern": features.create_pattern,
+    "features.modify_dimension": features.modify_dimension,
+    "features.edit_feature": features.edit_feature,
+    "documents.set_configuration": documents.set_configuration,
+    "documents.export_document": documents.export_document,
+    "documents.set_custom_properties": documents.set_custom_properties,
+    "drawings.add_view": drawings.add_view,
+    "drawings.annotate": drawings.annotate,
+    "exploded.exploded_view": exploded.exploded_view,
+    "assemblies.save_body_as_part": assemblies.save_body_as_part,
+    "rendering.scene": rendering.scene,
+    "rendering.decal": rendering.decal,
+    "rendering.render": rendering.render,
+    "scripting.run_macro": scripting.run_macro,
 }
 
 
@@ -225,7 +255,7 @@ class Runner:
 
         results = []
         for call in step.calls:
-            kwargs = self._materialize(call, node, record)
+            kwargs = self._materialize(call, node, record, results)
             results.append(TARGETS[call.target](session, **kwargs))
         result = results[step.result_call] or {}
         node_record.api = result.get("api")
@@ -248,11 +278,23 @@ class Runner:
         if ir.execution.get("name_features", True):
             self._rename_closed_sketches(ir, record, doc)
 
-    def _materialize(self, call: OpCall, node, record: ExecutionRecord) -> dict:
+    def _materialize(self, call: OpCall, node, record: ExecutionRecord, results: list | None = None) -> dict:
         kwargs = {}
         for key, value in call.kwargs.items():
             if isinstance(value, (list, tuple, dict)):
                 kwargs[key] = self._names_in(value, record)
+                continue
+            if isinstance(value, RefName):
+                kwargs[key] = self._ref_name(value, record)
+                continue
+            if isinstance(value, StepResult):
+                earlier = (results or [])[value.call] if value.call < len(results or []) else None
+                found = (earlier or {}).get(value.key)
+                if not found:
+                    raise ToolError(
+                        "STEP_FAILED", f"'{node.id}': call {value.call} returned no '{value.key}'."
+                    )
+                kwargs[key] = found
                 continue
             if isinstance(value, SelectorArg):
                 label = f"{node.id}.{value.name}"
@@ -279,8 +321,18 @@ class Runner:
                 kwargs[key] = value
         return kwargs
 
+    @staticmethod
+    def _ref_name(value: RefName, record: ExecutionRecord) -> str:
+        """A plan id resolves to its tree name; any other name passes through."""
+        node_record = record.nodes.get(value.name)
+        if node_record is not None and node_record.sw_name:
+            return node_record.sw_name
+        return value.name
+
     def _names_in(self, value, record: ExecutionRecord):
-        """Replace :class:`NodeName` placeholders nested in lists and dicts."""
+        """Replace :class:`NodeName` / :class:`RefName` placeholders nested in lists and dicts."""
+        if isinstance(value, RefName):
+            return self._ref_name(value, record)
         if isinstance(value, NodeName):
             name = record.nodes[value.node_id].sw_name
             if not name:

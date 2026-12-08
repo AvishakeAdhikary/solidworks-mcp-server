@@ -2,10 +2,10 @@
 Unit conversion at the tool boundary.
 
 The SolidWorks API is metres-and-radians internally, with no exceptions. Exposing
-that directly (as the C# reference project does) makes every tool call an
+that directly makes every tool call an
 error-prone manual conversion -- ``0.05`` for a 50 mm extrude, and a silent
-50-metre part when someone forgets. Exposing only millimetres (as the Python
-reference project does) is friendlier but loses the ability to work in inches.
+50-metre part when someone forgets. Exposing only millimetres is friendlier
+but loses the ability to work in inches.
 
 So: tool arguments carry an optional ``unit``, the default is configurable
 (``mm``), and everything crossing into COM is converted to SI here. Values coming
@@ -71,8 +71,8 @@ ALIASES: dict[str, Unit] = {
 class UnknownUnitError(ValueError):
     """Raised for an unrecognised unit string.
 
-    Deliberately loud: the reference implementation logged a warning and silently
-    fell back to millimetres, which turns a typo into wrong geometry.
+    Deliberately loud: logging a warning and silently falling back to millimetres
+    would turn a typo into wrong geometry.
     """
 
     def __init__(self, value):
@@ -140,8 +140,7 @@ def deg_to_rad(degrees: float) -> float:
     """Degrees to radians.
 
     Angles cross the tool boundary in **degrees** everywhere in this server --
-    consistently, unlike the reference projects, where some tools took degrees
-    and others radians.
+    consistently; no tool takes radians.
     """
     return math.radians(float(degrees))
 

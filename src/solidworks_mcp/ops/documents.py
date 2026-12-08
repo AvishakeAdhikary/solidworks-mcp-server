@@ -81,7 +81,7 @@ def new_document(
 ) -> dict:
     """Create a blank part, assembly or drawing.
 
-    Consolidates what the reference projects split across ``open_new_part``,
+    One entry point for what would otherwise be ``open_new_part``,
     ``open_new_assembly``, ``create_new_part``, ``create_new_assembly`` and
     ``create_drawing``.
 
@@ -503,7 +503,7 @@ def list_documents(session: SolidWorksSession) -> dict:
 def rebuild_document(session: SolidWorksSession, force: bool = False) -> dict:
     """Rebuild the active document and report whether anything errored.
 
-    Neither reference project exposed this, yet it is the cheapest way to
+    It is the cheapest way to
     confirm a model is still valid after a batch of parametric edits.
 
     Args:
@@ -548,8 +548,7 @@ def export_document(
 ) -> dict:
     """Export the active document to one or more formats in a single call.
 
-    Merges the reference projects' separate ``export_document`` and
-    ``batch_export``: pass one format or several, and ``output_path`` is treated
+    Single and batch export in one tool: pass one format or several, and ``output_path`` is treated
     as a full filename for a single format or as a basename for several.
 
     Args:
@@ -693,7 +692,7 @@ def set_configuration(session: SolidWorksSession, name: str) -> dict:
 
     Configurations are how a single SolidWorks file carries size variants, so
     this is the read half of parametric family work (``modify_dimension`` being
-    the write half). Neither reference project exposed it.
+    the write half).
 
     ``ShowConfiguration2`` is unreliable on its own boolean return -- verified
     live against a configuration just created in the same session, it reported
@@ -741,3 +740,77 @@ def list_configurations(session: SolidWorksSession) -> dict:
         if config is not None:
             active_name = pm(config, "Name", default=None)
     return {"count": len(names), "configurations": names, "active": active_name}
+
+
+# ---------------------------------------------------------------------------
+# Custom properties (title-block data)
+# ---------------------------------------------------------------------------
+
+#: swCustomInfoType_e.swCustomInfoText
+_CUSTOM_INFO_TEXT = 30
+#: swCustomPropertyAddOption_e.swCustomPropertyReplaceValue
+_CUSTOM_PROPERTY_REPLACE = 2
+
+
+def set_custom_properties(
+    session: SolidWorksSession,
+    properties: dict,
+    configuration: str | None = None,
+) -> dict:
+    """Write text custom properties (PartNo, Description, Revision, ...).
+
+    Properties drive title blocks, BOMs and PDM data cards, so a model that
+    carries them is a released-quality model. ``configuration`` writes the
+    configuration-specific set; omitted, the file-level set (what most title
+    blocks read).
+
+    Args:
+        properties: ``{name: value}``. Values are written as text; numbers are
+            converted with ``str``.
+        configuration: Configuration name, or ``None`` for file-level properties.
+    """
+    if not isinstance(properties, dict) or not properties:
+        raise ToolError("MISSING_PARAMETER", "properties must be a non-empty mapping of name -> value.")
+    doc = session.active_doc()
+    extension = pm(doc, "Extension", default=None)
+    manager = pm(extension, "CustomPropertyManager", configuration or "", default=None) if extension else None
+    if manager is None:
+        raise SolidWorksError(
+            "UNSUPPORTED_CAPABILITY",
+            "This document exposes no CustomPropertyManager.",
+            {"document": pm(doc, "GetTitle", default=None)},
+        )
+
+    written, failed = [], {}
+    for name, value in properties.items():
+        text = "" if value is None else str(value)
+        report = compat.invoke_first(
+            manager,
+            [
+                ("Add3", (str(name), _CUSTOM_INFO_TEXT, text, _CUSTOM_PROPERTY_REPLACE)),
+                ("Set2", (str(name), text)),
+                ("Add2", (str(name), _CUSTOM_INFO_TEXT, text)),
+            ],
+            # Add3 returns 0 (swCustomInfoAddResult_AddedOrChanged) on success; Set2
+            # returns 0 (swCustomInfoSetResult_OK); Add2 returns True.
+            accept=lambda result: result is True or (type(result) is int and result == 0),
+        )
+        if report.ok:
+            written.append(str(name))
+        else:
+            failed[str(name)] = report.diagnostic()
+
+    if failed and not written:
+        raise SolidWorksError(
+            "PROPERTY_WRITE_FAILED",
+            f"No custom property could be written ({', '.join(failed)}).",
+            {"attempts": failed},
+        )
+    result: dict = {
+        "properties": written,
+        "configuration": configuration or "",
+        "document": pm(doc, "GetTitle", default=None),
+    }
+    if failed:
+        result["failed"] = failed
+    return result

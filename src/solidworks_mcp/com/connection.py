@@ -17,8 +17,8 @@ apartment is wrong".
 So this module owns one long-lived thread initialised with
 ``COINIT_APARTMENTTHREADED``, and every COM touch in the whole server is
 marshalled onto it via :meth:`ComThread.call`. That single design choice is what
-lets a pure-Python implementation reach the feature set the C# reference project
-needed a compiled interop service for.
+lets a pure-Python implementation reach the full API surface without a compiled
+interop service.
 
 The thread is also the natural place to enforce a call timeout, so a modal
 SolidWorks dialog blocks one tool call instead of wedging the server.
@@ -456,7 +456,7 @@ class SolidWorksSession:
         Order: an explicit path, then the user's configured default template,
         then a filesystem search. The search fallback is what lets the server
         work on installs where Tools > Options > Default Templates was never set
-        -- a common failure mode for the reference projects.
+        -- a common failure mode for automation that assumes it is set.
 
         Args:
             kind: ``"part"``, ``"assembly"`` or ``"drawing"``.

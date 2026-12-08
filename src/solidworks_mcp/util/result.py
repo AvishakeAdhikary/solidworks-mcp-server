@@ -15,8 +15,8 @@ parsing prose:
     }
 
 Failures carry a stable ``error.code`` plus a ``hint`` naming the next action.
-Both reference projects returned free-text messages that an agent could only
-regex; the codes here are the contract.
+Free-text messages are something an agent can only regex; the codes here are
+the contract.
 """
 
 from __future__ import annotations
@@ -140,8 +140,8 @@ def parse_json_arg(value, name: str, expect: type = list):
     """Accept a JSON-typed argument as either a real object or a JSON string.
 
     MCP clients vary in whether they send a nested array/object through as a
-    parsed value or as a string, and the reference projects standardised on
-    strings ("the JSON-string idiom") which forces every caller to double-encode.
+    parsed value or as a string; requiring strings ("the JSON-string idiom")
+    would force every caller to double-encode.
     Accepting both removes a whole class of confusing failures.
 
     Raises:

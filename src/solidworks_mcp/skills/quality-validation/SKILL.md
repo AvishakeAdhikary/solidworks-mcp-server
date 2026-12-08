@@ -1,16 +1,84 @@
 ---
 name: quality-validation
-description: Validate SolidWorks model changes against explicit engineering acceptance criteria. Use for rebuild checks, geometry comparisons, body and volume expectations, and release evidence.
+description: Validate SolidWorks model changes against explicit acceptance criteria. Use for rebuild checks, plan verification (bodies, volume, features), geometry and mass comparisons between revisions, and release evidence.
 ---
 
 # Quality validation
 
-Start with the acceptance criteria and identify the reference revision/document, required units, tolerances, and expected outputs. Never create acceptance thresholds on the user's behalf.
+## Routing (strict, in this order)
 
-- Use plan verification for requirements expressible as body count, volume, rebuild status, and planned-feature presence.
-- Use `analyze_model` for available model, geometry, feature, configuration, or mass-property evidence, and `compare_documents` for an explicit source/candidate comparison.
-- Report the exact checks, measured values, tolerances, and pass/fail result. Distinguish "not checked" from "passed".
-- A matching topology or volume is not proof of dimensional, material, safety, regulatory, or drawing-standard compliance. Escalate checks the server cannot establish.
-- Prefer read-only validation. Do not repair or modify the candidate while acting as the quality reviewer; pass findings to the design owner.
+1. **`execute_cad_plan`** with `verification`, when the change is being built: the
+   checks run in the same call as the build.
+2. **`run_batch`** for read-only evidence: `analyze_model`, `compare_documents`,
+   `analyze_assembly`, `analyze_drawing`, all in one call.
+3. **A single typed tool**: one isolated measurement.
+4. **`execute_python`, last resort**: a specific query no analysis tool provides. State
+   the gap first.
 
-Use `execute_python` only for a specific query absent from the analysis tools, not as a substitute for documented validation. It runs arbitrary code with server privileges and has no checkpoint or rollback.
+## Start from the criteria
+
+Identify these before measuring anything:
+
+* the reference revision or document;
+* the units and tolerances;
+* the outputs expected.
+
+**Never create acceptance thresholds on the user's behalf.** If a criterion is missing,
+ask for it, or report the item as "not checked".
+
+## Verification inside the build
+
+```yaml
+verification:
+  rebuild: true                                   # force-rebuild, count errors
+  expect:
+    bodies: 1
+    volume: {value: 24000, tolerance: 0.01}       # plan units^3, relative tolerance
+    max_errors: 0
+```
+
+Every planned feature is also checked as present. A failure returns
+`VERIFICATION_FAILED` with the measured values. Report them; don't rerun hoping for a pass.
+
+## Evidence in one round trip
+
+```json
+[{"id": "rev_a", "tool": "analyze_model", "args": {"analysis_type": "mass_properties"}},
+ {"id": "diff", "tool": "compare_documents",
+  "args": {"document_a": "C:/Released/BRK-P0001_Bracket.SLDPRT", "document_b": "BRK-P0001_Bracket.SLDPRT",
+           "volume_tolerance_percent": 0.5, "area_tolerance_percent": 0.5}},
+ {"id": "tree", "tool": "analyze_model", "args": {"analysis_type": "features"}},
+ {"id": "rebuild", "tool": "rebuild_document", "args": {"force": true}}]
+```
+
+* `compare_documents` takes file paths or titles of open documents. It closes any
+  document it had to open, so validation never piles up memory.
+* For assemblies, add `analyze_assembly(analysis_type="mate_diagnostics")`. For drawings,
+  add `analyze_drawing`.
+* Use `include_data: false` for a pass/fail-only summary.
+
+## Report
+
+For each criterion give:
+
+* the exact check, the measured value, the tolerance and **pass / fail / not checked**;
+* the tool call that produced it.
+
+Keep the distinctions:
+
+* "not checked" is different from "passed";
+* matching topology or volume does not prove dimensional, material, safety, regulatory
+  or drawing-standard compliance. Name what the server cannot establish.
+
+## Rules
+
+* Stay read-only while reviewing. Never repair the candidate. Hand findings to the
+  design owner, or propose a fix as a plan for approval.
+* Validation reads are cheap. If memory is low, the server closes idle saved documents
+  itself. Documents with unsaved changes need the user's approval
+  (`state.memory.needs_confirmation`).
+
+## Last resort: execute_python
+
+Only for a measurement no analysis tool provides. Keep it read-only, name the gap, and
+report the script's exact query. It runs with server privileges and no rollback.

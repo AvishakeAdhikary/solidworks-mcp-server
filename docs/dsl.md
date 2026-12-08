@@ -1,22 +1,31 @@
 # CAD plans (YAML DSL)
 
-A CAD plan describes a part or an assembly as a list of features in YAML or JSON. The server
-validates the whole plan, compiles it into calls to the same functions the individual tools use,
-and runs it in one tool call.
+A CAD plan describes a part, an assembly or a drawing as a list of features in YAML or JSON.
+A **project** groups several plans (parts, assemblies, drawings) into one. The server validates
+everything, compiles it into calls to the same functions the individual tools use, and runs it
+in one tool call.
 
 | Tool | Touches SolidWorks? | Purpose |
 |---|---|---|
 | `inspect_cad_plan(plan, verbose=False)` | never | Validates the plan and returns the execution order, dependencies and warnings. With `verbose`, also the normalized arguments and the compiled calls. |
-| `execute_cad_plan(plan, dry_run=False, verify=True, resume_from=None, verbose=False)` | unless `dry_run` | Builds the model, then verifies it. |
+| `execute_cad_plan(plan, dry_run=False, verify=True, resume_from=None, verbose=False)` | unless `dry_run` | Builds the model (or every document of a project), then verifies it. |
+| `describe_cad_ops(ops=None)` | never | Every op with a summary; with names, their fields (type, unit, required, default) and an example. |
 
-Status: the language, compiler, planner and runner are covered by offline tests. Running plans
-against SolidWorks has not been live-verified on this branch yet (see
-[version-compatibility.md](version-compatibility.md)).
+`plan` may be YAML or JSON text, a parsed object, or the **path** of a `.yaml`, `.yml` or `.json`
+file. A file's relative `plan_file` entries resolve next to it.
+
+Status:
+
+* The language, compiler, planner, runner, generators and projects are covered by offline tests.
+* The original single-document ops were live-verified on SolidWorks 2023.
+* The ops added in 1.1 compile to the same live-verified ops functions as the individual tools,
+  but have not yet been run as plan steps against SolidWorks (see
+  [version-compatibility.md](version-compatibility.md)).
 
 ## Pipeline
 
 ```
-YAML text ─ parser ─ schema ─ normalizer ─ IR ─ planner ─ compiler ─ runner ─ verifier ─ result
+YAML text ─ parser ─ generators ─ schema ─ normalizer ─ IR ─ planner ─ compiler ─ runner ─ verifier ─ result
             (safe     (pydantic,  (params,    (frozen  (deps,    (fixed table   (one STA call
              YAML)     extra=      units,      data)    cycles)   of existing    per step,
                        forbid)     selectors)                     ops functions) checkpoints)
@@ -56,7 +65,7 @@ YAML text ─ parser ─ schema ─ normalizer ─ IR ─ planner ─ compiler �
 
 ```yaml
 version: 1                                  # only 1 is accepted
-document: {type: part, mode: new}           # type: part | assembly; mode: new | active
+document: {type: part, mode: new}           # type: part | assembly | drawing; mode: new | active
 units: mm                                   # length unit for every number without a suffix
 parameters: {width: 80, thickness: "5mm"}
 features:
@@ -92,6 +101,28 @@ execution: {stop_on_error: true, name_features: true, rebuild_each: false}
 | `hem` | part | `edges`*, `type` (open/closed/tear_drop/rolled/double), `position` (inside/outside), `length`, `gap`, `angle`, `radius`, `reverse` | `sheet_metal_feature(hem)` |
 | `component` | assembly | `file`*, `position` `[x, y, z]`, `configuration`, `fixed` | `insert_component` |
 | `mate` | assembly | `type`*, `entities`*, `alignment`, `flip`, `distance`, `angle`, `options` | `add_mate` |
+| `sweep` / `loft` | part | `profile`* + `path`* / `profiles`* (two or more) | `extrude_feature` |
+| `rib` | part | `profile`* (open sketch), `thickness`* | `create_rib` |
+| `hole` | part | `on`* (face selector), `at`* `[x, y, z]`, `diameter`*, `depth` \| `through_all` | `create_hole` |
+| `pattern` | part | `type`* (linear/circular/mirror), `features`*, `count`, `spacing`, `direction`, `axis`, `angle`, `plane` | `create_pattern` |
+| `plane` / `axis` / `point` | part | `base` + `offset` / `between` / `at` | `add_reference_geometry` |
+| `dimension` | part, assembly | `name`* (`D1@Sketch1`), `length` \| `angle` (exactly one) | `modify_dimension` |
+| `edit` | part, assembly | `action`* (suppress/unsuppress/delete), `feature`* | `edit_feature` |
+| `configuration` | part, assembly | `name`* | `set_configuration` |
+| `sheet_metal` | part | `type`* (miter_flange, swept_flange, tab_and_slot, sketched_bend, flat_pattern, fold, forming_tool), `profile`, `edges`, `options` | `sheet_metal_feature` |
+| `explode` | assembly | `steps`* `[{components, direction, distance}]`, `configuration` | `exploded_view` (create, then each step) |
+| `body_as_part` | part | `body_index`*, `path`* | `save_body_as_part` |
+| `view` | drawing | `view`*, `model` (path or `@doc`), `position`, `scale`, `display_mode`, `section_line` ... | `create_drawing_view` |
+| `annotate` | drawing | `action`* (model_dimensions, center_marks, hole_callout, dimension, note), ... | `annotate_drawing` |
+| `properties` | all | `properties`* `{name: value}`, `configuration` | `set_custom_properties` |
+| `export` | all | `formats`*, `path`* | `export_document` |
+| `scene` / `decal` / `render` | part, assembly | as the tools of the same name | `ops/rendering.py` |
+| `macro` | all | `file`*, `module`*, `procedure` | `run_macro` |
+
+`save` also applies to drawings. `sketch` additionally takes `constraints`
+(`[{type, points: [[x, y], ...]}]`) and `dimensions` (`[{at: [x, y], value, angle?, label_offset?}]`).
+For every field, call `describe_cad_ops(ops=[...])`; the `cad-plans` skill carries the same
+reference, generated from the registry.
 
 Sketch entities and their fields:
 
@@ -113,8 +144,122 @@ Sketch entities and their fields:
 When an op needs a profile that is not the open sketch, the compiler reopens it with
 `edit_sketch`. An open sketch is closed before any op that is not a sketch.
 
-Ops in the plan but **not yet** in the DSL: hole, pattern, reference plane. Use the individual
-tools for these.
+## Generators
+
+`repeat` and `for_each` blocks expand into features before validation, so one plan describes
+bolt circles, rib arrays and size families without a scripting language:
+
+```yaml
+features:
+  - repeat: {count: 4, as: i, start: 1, step: 1}
+    features:
+      - {id: "Rib_{i}_Sketch", op: sketch, plane: right, entities: [{type: line, x1: "10 * $i", y1: 0, x2: "10 * $i", y2: 20}]}
+      - {id: "Rib_{i}", op: rib, profile: "Rib_{i}_Sketch", thickness: 3}
+  - for_each: {as: d, values: [6, 8, 10]}
+    features: [...]
+  - for_each: {values: [{n: A, x: 10}, {n: B, x: 30}]}   # mapping rows bind every key
+    features: [...]
+```
+
+* `{var}` is replaced in every string (ids, names, paths).
+* `$var` is replaced in expressions; a string that is exactly `$var` becomes the value itself.
+* Blocks nest.
+* Caps: 500 iterations per block, 2000 features after expansion (the plan's own 500-feature cap
+  still applies).
+* A plan without blocks is passed through untouched and keeps its `plan_id`.
+
+## Projects
+
+A plan with a top-level `documents:` list is a project. Each document is an ordinary plan
+(inline `plan:` or `plan_file:`), so every op, selector, generator and verification rule works
+inside it.
+
+```yaml
+version: 1
+project: {name: Gearbox, code: GBX, revision: A}
+units: mm
+parameters: {wall: 4}                       # inherited; a document's own parameters win
+output_dir: C:/Work                         # default: next to the plan file
+layout: auto                                # auto | standard | flat
+documents:
+  - {id: housing, name: Housing, plan_file: housing.yaml, exports: [STEP]}
+  - id: shaft
+    name: "Shaft {length}"
+    for_each: {as: length, values: [100, 150]}   # documents shaft_100, shaft_150
+    plan: {features: [...]}
+  - id: gearbox
+    name: Gearbox
+    type: assembly
+    keep_open: true
+    plan: {features: [{id: Housing_1, op: component, file: "@housing", fixed: true}]}
+  - {id: gearbox_drawing, drawing_of: gearbox, exports: [PDF], plan: {features: [...]}}
+execution: {stop_on_error: true, close_when_done: true, properties: true}
+```
+
+| Document key | Meaning |
+|---|---|
+| `id`* | Reference name (`@id`). |
+| `name` | Description used in the file name and the `Description` property. |
+| `type` / `kind` | `part`, `assembly`, `drawing` / `part`, `sheet_metal`, `weldment`, `purchased` (picks the type code and folder). |
+| `plan` / `plan_file` | Exactly one. |
+| `parameters` | Override project parameters. |
+| `save` | An explicit path; otherwise the layout decides. |
+| `number` | Force the sequence number. |
+| `drawing_of` | The model a drawing documents; views without `model` use it, and the drawing shares its number and name. |
+| `properties` | Extra custom properties. |
+| `exports` | Formats (`STEP`, `PDF`, `DXF`, ...) written to `05_Exports/<FMT>/` with `_Rev<X>`. |
+| `keep_open` | Do not close after building. |
+| `after` | Extra ordering. |
+| `for_each` | A family: one document per value or row; ids get the values as suffixes. |
+
+* `"@<document id>"` anywhere in a plan becomes that document's saved path and adds a dependency.
+* Every document is validated **before anything runs**, and every problem in every document is
+  reported together. Problem paths look like `documents[2].plan.features[4]`.
+* For each document, the project:
+  * appends `properties` (PartNo, Description, Revision), `save` and `export` ops;
+  * creates the folders;
+  * checks memory;
+  * builds the document through the normal runner;
+  * **closes it** once it is saved, unless it is `keep_open` or the last document. Later
+    assemblies and drawings load it from disk.
+* A copy of the project is written to `07_Plans/project.yaml`.
+* **Resume:** a project run returns `execution_id: prj-...`, and
+  `execute_cad_plan(plan, resume_from='prj-...')` resumes it:
+  * finished documents are skipped;
+  * the partial document resumes through its own execution id;
+  * editing a finished document is refused with `RESUME_MISMATCH`.
+
+## Layout and naming
+
+Rule 1, **adapt**: if `output_dir` already holds SolidWorks files, the project follows them:
+
+* the folder each document type lives in;
+* the file-name pattern (prefix, separator, number width, description);
+* the next free number for each type code.
+
+`inspect_cad_plan` reports this as `layout.source: detected`.
+
+Rule 2, otherwise **the standard layout**:
+
+```
+<output_dir>/<CODE>_<Name>/
+  01_Parts/  02_Assemblies/  03_Drawings/  04_Sheet_Metal/
+  05_Exports/<FORMAT>/  06_Renders/  07_Plans/
+```
+
+* File names are `<CODE>-<TYPE><NNNN>_<Description>`, for example `GBX-P0001_Housing.SLDPRT`.
+* Type codes: `P` part, `A` assembly, `SM` sheet metal, `W` weldment, `PB` purchased. Each code
+  has its own counter.
+* A drawing shares its model's number and name (`GBX-A0001_Gearbox.SLDDRW`).
+* The revision is a custom property; only export names carry `_Rev<X>`.
+* `naming: {template, width, start}` overrides the pattern. Tokens: `{code}`, `{type}`, `{seq}`,
+  `{name}`.
+* `layout: flat` puts everything in `output_dir`.
+* Paths longer than the Windows limit are reported before anything runs.
+
+Feature ids become feature-tree names, so use descriptive `PascalCase_With_Underscores`
+(`Base_Plate`, `Mount_Hole_Pattern`). Generic ids such as `s1` are accepted and flagged under
+`advice`.
 
 ## Selectors
 
@@ -202,5 +347,11 @@ returns only the matching indices. Here `of` is a feature-tree name.
 
 ## Examples
 
-`examples/plans/` contains `bracket.yaml`, `sheet_metal_box.yaml` and `two_part_assembly.yaml`.
+`examples/plans/` contains:
+
+* single plans: `bracket.yaml`, `sheet_metal_box.yaml`, `two_part_assembly.yaml` and
+  `hole_pattern_plate.yaml` (holes, patterns, generators);
+* projects: `project_gearbox.yaml` (parts, a family, an assembly and its drawing) and
+  `drawing_package.yaml` (a part with its drawing, properties and exports).
+
 The test suite inspects and dry-runs each of them.

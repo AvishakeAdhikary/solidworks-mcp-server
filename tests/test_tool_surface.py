@@ -183,6 +183,10 @@ NEW_TOOLS = {
     "render",
     "add_addin",
     "remove_addin",
+    "describe_cad_ops",
+    "run_batch",
+    "manage_memory",
+    "get_skill",
 }
 
 

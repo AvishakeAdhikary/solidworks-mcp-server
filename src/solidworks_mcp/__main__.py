@@ -1,6 +1,10 @@
-"""Entry point so the server can be run as ``python -m solidworks_mcp``."""
+"""Entry point so the server can be run as ``python -m solidworks_mcp``.
 
-from .server import main
+With no arguments this runs the MCP server over stdio; ``install``, ``uninstall``,
+``doctor`` and ``skills`` set the machine up (see :mod:`.cli`).
+"""
+
+from .cli import main
 
 if __name__ == "__main__":
     main()

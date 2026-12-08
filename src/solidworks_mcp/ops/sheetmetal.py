@@ -4,9 +4,8 @@ Sheet-metal features.
 This is the module that most needs the STA thread. The reliable modern pattern for
 base flange and edge flange is ``CreateDefinition`` -> populate the feature-data
 object -> ``CreateFeature``, and feature-data objects do not survive COM
-marshalling from an MTA caller: they come back null with no error. That is why the
-pure-Python reference project had no sheet-metal support at all, and why this one
-does.
+marshalling from an MTA caller: they come back null with no error. Running every
+call on the STA thread is what makes sheet-metal support possible from Python.
 
 The legacy one-shot APIs (``InsertSheetMetalBaseFlange2``) are kept as fallbacks
 for older builds, since ``CreateDefinition(swFmBaseFlange)`` is not available

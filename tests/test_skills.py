@@ -77,3 +77,119 @@ def test_list_skills_rejects_a_cursor_not_issued_by_the_catalog():
     with pytest.raises(MCPError) as error:
         asyncio.run(extension._list_skills(None, ListSkillsParams(cursor="999999")))
     assert error.value.code == INVALID_PARAMS
+
+
+# ---------------------------------------------------------------------------
+# Delivery to every client: get_skill tool, prompts, instructions
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+import re  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from solidworks_mcp import server as srv  # noqa: E402
+from solidworks_mcp import skills as skill_catalog  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS_DIR = ROOT / "src" / "solidworks_mcp" / "skills"
+SEVEN = {
+    "cad-plans",
+    "part-design",
+    "assembly-integration",
+    "drawing-release",
+    "manufacturing-review",
+    "quality-validation",
+    "cad-administration",
+}
+
+
+def _skill_files():
+    return sorted(SKILLS_DIR.glob("*/SKILL.md")) + sorted(SKILLS_DIR.glob("*/references/*.md"))
+
+
+def test_catalog_has_the_seven_skills():
+    assert set(skill_catalog.skill_names()) == SEVEN
+
+
+@pytest.mark.parametrize("path", _skill_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_every_skill_file_is_at_most_200_lines(path):
+    assert len(path.read_text(encoding="utf-8").splitlines()) <= 200
+
+
+@pytest.mark.parametrize("name", sorted(SEVEN))
+def test_skills_route_dsl_first_and_python_last(name):
+    text = (SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+    routing = text[text.index("## Routing") :]
+    routing = routing[: routing.index("\n## ", 1)]
+    steps = re.findall(r"^\d\. (.+)$", routing, flags=re.MULTILINE)
+    assert len(steps) == 4
+    assert "execute_python" in steps[3]
+    assert "last resort" in steps[3].lower()
+    assert all("execute_python" not in step for step in steps[:3])
+    first_plan = min(i for i in (text.find("execute_cad_plan"), text.find("run_batch")) if i >= 0)
+    assert first_plan < text.index("execute_python")
+    # Every other mention lives under the closing "Last resort" section.
+    tail = text.index("## Last resort")
+    body = text[: text.index("## Routing")] + text[text.index("## Routing") + len(routing) : tail]
+    assert "execute_python" not in body
+
+
+def test_get_skill_tool_lists_reads_and_rejects():
+    listing = json.loads(srv.get_skill())
+    assert listing["ok"]
+    assert {s["name"] for s in listing["data"]["skills"]} == SEVEN
+
+    body = json.loads(srv.get_skill("cad-plans"))["data"]
+    assert body["content"].startswith("# CAD plans")  # frontmatter stripped
+    assert "references/part-ops.md" in body["files"]
+
+    reference = json.loads(srv.get_skill("cad-plans", "references/selectors.md"))["data"]
+    assert "| `of` |" in reference["content"]
+
+    missing = json.loads(srv.get_skill("no-such-skill"))
+    assert not missing["ok"]
+    assert missing["error"]["code"] == "SKILL_NOT_FOUND"
+
+
+def test_every_skill_is_a_prompt_with_an_optional_task():
+    prompts = {p.name: p for p in asyncio.run(mcp.list_prompts())}
+    assert set(prompts) >= SEVEN
+    assert [a.name for a in prompts["part-design"].arguments or []] == ["task"]
+    assert not any(a.required for a in prompts["part-design"].arguments or [])
+
+    result = asyncio.run(mcp.get_prompt("part-design", {"task": "Make a 40 mm cube"}))
+    text = result.messages[0].content.text
+    assert "# Part design" in text
+    assert "Make a 40 mm cube" in text
+
+
+def test_instructions_route_and_list_every_skill():
+    text = mcp.instructions
+    assert text.index("execute_cad_plan") < text.index("execute_python")
+    for name in SEVEN:
+        assert name in text
+    assert "get_skill" in text
+
+
+def test_skill_references_are_generated_from_the_registry():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import gen_skill_refs
+
+    assert gen_skill_refs.main(["--check"]) == 0, "run: uv run python scripts/gen_skill_refs.py"
+
+
+def _yaml_blocks():
+    for path in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        for index, block in enumerate(re.findall(r"```yaml\n(.*?)```", text, flags=re.DOTALL)):
+            if block.startswith("version: 1") and "..." not in block and "plan_file" not in block:
+                yield pytest.param(block, id=f"{path.parent.name}-{index}")
+
+
+@pytest.mark.parametrize("block", list(_yaml_blocks()))
+def test_complete_skill_examples_are_valid_plans(block):
+    result = json.loads(srv.inspect_cad_plan(block))
+    assert result["ok"], result
+    assert result["data"].get("valid", True), result["data"]
+    assert not result["data"].get("problems"), result["data"]

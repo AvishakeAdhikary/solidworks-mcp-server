@@ -4,7 +4,6 @@ Sketch creation and 2D geometry.
 The reference Python project exposed ``draw_line``, ``draw_circle``,
 ``draw_rectangle``, ``draw_arc`` and ``draw_polygon`` as five separate tools,
 each a single COM call -- so drawing a 12-segment profile cost 12 round-trips.
-The reference C# project had one entity tool plus a batch variant.
 
 Here there is exactly one: :func:`add_entities` takes a list of typed entity
 records and creates them all under a single ``AddToDB`` bracket. That both
@@ -774,8 +773,7 @@ def add_dimension(
 ) -> dict:
     """Apply a driving dimension to the sketch segment nearest ``point``.
 
-    Works in both parts and drawings -- the reference C# project needed two
-    separate tools for that.
+    Works in both parts and drawings.
 
     Args:
         point: ``[x, y]`` on the target segment (a line's midpoint works well).
@@ -905,7 +903,7 @@ def _sketch_status(manager) -> str | None:
     """Whether the active sketch is under-, fully- or over-defined.
 
     Surfaced after every constraint and dimension so a caller can tell when a
-    profile is ready to extrude -- something neither reference project reported.
+    profile is ready to extrude.
     """
     sketch = pm(manager, "ActiveSketch", default=None)
     if sketch is None:

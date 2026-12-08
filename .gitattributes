@@ -1,0 +1,2 @@
+# Shell scripts must keep LF endings: install.sh is piped into sh from GitHub.
+*.sh text eol=lf

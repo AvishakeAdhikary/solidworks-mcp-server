@@ -35,7 +35,7 @@ class Model(BaseModel):
 
 
 class DocumentSpec(Model):
-    type: Literal["part", "assembly"] = "part"
+    type: Literal["part", "assembly", "drawing"] = "part"
     #: ``new`` creates a document; ``active`` builds into the open one.
     mode: Literal["new", "active"] = "new"
     name: StrictStr | None = None

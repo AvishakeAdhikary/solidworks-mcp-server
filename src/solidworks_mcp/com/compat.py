@@ -2,7 +2,7 @@
 Version-compatibility layer for late-bound SolidWorks COM.
 
 This module exists because the SolidWorks COM surface is *not* stable in two
-distinct ways, and both reference implementations tripped over them:
+distinct ways, and naive automation trips over both:
 
 1. **Property-vs-method ambiguity.** Under ``win32com`` dynamic dispatch,
    zero-argument accessors such as ``FirstFeature``, ``GetNextFeature``,
@@ -15,8 +15,8 @@ distinct ways, and both reference implementations tripped over them:
    suffixing a number (``FeatureExtrusion2`` -> ``3``, ``FeatureCut3`` -> ``4``,
    ``AddMate3`` -> ``5``) *and* by appending parameters to existing methods
    between releases. A single hard-coded argument vector therefore only works on
-   the exact release it was written against -- which is why the C# reference
-   project (compiled against one interop assembly) has narrow version support.
+   the exact release it was written against -- which is why code compiled
+   against one interop assembly has narrow version support.
    :func:`invoke_first` takes a list of candidate ``(method, args)`` attempts and
    returns the first one that actually produces a result, so one code path spans
    SolidWorks 2018-2027.

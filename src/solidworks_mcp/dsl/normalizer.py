@@ -6,6 +6,8 @@ Problems are collected per feature rather than stopping at the first one, so
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from pydantic import ValidationError
 
 from ..util import units
@@ -147,6 +149,8 @@ def normalize(raw: dict) -> PlanIR:
     if problems:
         raise PlanInvalid(problems)
 
+    nodes = _with_soft_refs(nodes)
+
     return PlanIR(
         version=spec.version,
         document=frozen(spec.document.model_dump()),
@@ -157,6 +161,28 @@ def normalize(raw: dict) -> PlanIR:
         verification=frozen(_verification(spec, params, unit_m)),
         execution=frozen(spec.execution.model_dump()),
     )
+
+
+def _with_soft_refs(nodes: list[FeatureNode]) -> list[FeatureNode]:
+    """Add ordering dependencies for name fields that turned out to be plan ids.
+
+    A field such as a pattern's ``features`` or a sketch's ``plane`` may name a
+    plan feature or something already in the model (``"Front Plane"``). Only
+    the plan ids order the plan; deps are not part of a node's hash, so plans
+    without such references keep their ``plan_id``.
+    """
+    ids = {node.id for node in nodes}
+    out = []
+    for node in nodes:
+        spec = registry.get(node.op)
+        if spec.soft_refs is None:
+            out.append(node)
+            continue
+        extra = [ref for ref in spec.soft_refs(node.args) if ref in ids and ref != node.id]
+        if extra:
+            node = replace(node, deps=tuple(dict.fromkeys([*node.deps, *extra])))
+        out.append(node)
+    return out
 
 
 def _at(exc: DslError, path: str) -> DslError:

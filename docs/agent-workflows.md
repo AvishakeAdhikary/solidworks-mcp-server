@@ -10,17 +10,25 @@ want role-specific system prompts, credentials, or approval gates.
 
 | Agent / company role | Typical work | Main tools and handoff |
 |---|---|---|
-| Design engineer | Turn requirements into a part or sheet-metal model; revise dimensions, features, materials, and appearance. | Prefer one `execute_cad_plan` call for a supported multi-step model. Hand off the saved model, plan, assumptions, and verification result. |
-| Assembly engineer | Integrate part files, place components, define mates, diagnose constraints, and prepare exploded views. | Use component/mate tools or a supported assembly plan, then `analyze_assembly`. Hand off the assembly and unresolved mate/clearance issues. |
-| Manufacturing engineer | Review the design for a specified process, stock, material, machine envelope, and production intent. | Prefer read-only `analyze_model`, `analyze_assembly`, and `analyze_drawing` evidence. Send proposed changes back to design; do not certify manufacturability from geometry alone. |
-| Drafting / release engineer | Create drawing views and supported annotations, review the drawing, and export the requested package. | Use `create_drawing_view`, `annotate_drawing`, `analyze_drawing`, and export tools. Hand off drawing files plus missing title-block, revision, tolerance, or approval data. |
-| Quality / validation engineer | Compare a candidate with a controlled reference and verify explicit dimensional or model acceptance criteria. | Use plan verification, `analyze_model`, and `compare_documents`. Report each criterion as pass, fail, or not checked, with measured evidence and tolerance. |
-| CAD administrator / automation engineer | Check version and add-in capability, maintain approved macros, and handle an API gap. | Prefer typed tools; use `run_macro` or `execute_python` only when approved and needed. Record the target, provenance, side effects, and result. |
+| Design engineer | Turn requirements into a part or sheet-metal model; revise dimensions, features, materials, and appearance. | One `execute_cad_plan` call per part or per project. Hand off the saved model, plan, assumptions, and verification result. |
+| Assembly engineer | Integrate part files, place components, define mates, diagnose constraints, and prepare exploded views. | A project that builds the parts and the assembly; face indices and diagnostics in one `run_batch`. Hand off the assembly and unresolved mate/clearance issues. |
+| Manufacturing engineer | Review the design for a specified process, stock, material, machine envelope, and production intent. | Read-only evidence in one `run_batch` of `analyze_*` calls. Send proposed changes back to design as a plan; do not certify manufacturability from geometry alone. |
+| Drafting / release engineer | Create drawing views and supported annotations, review the drawing, and export the requested package. | One project with a `drawing_of` drawing, properties and exports; review with `run_batch`. Hand off drawing files plus missing title-block, revision, tolerance, or approval data. |
+| Quality / validation engineer | Compare a candidate with a controlled reference and verify explicit dimensional or model acceptance criteria. | Plan verification, plus `analyze_model` and `compare_documents` in one `run_batch`. Report each criterion as pass, fail, or not checked, with measured evidence and tolerance. |
+| CAD administrator / automation engineer | Check version, add-ins and memory, maintain approved macros, and handle an API gap. | `run_batch` for status, `manage_memory`, `solidworks-mcp doctor`; `run_macro` or `execute_python` only when approved and needed. Record the target, provenance, side effects, and result. |
 | Workflow coordinator | Gather requirements, route tasks, serialize document changes, and assemble evidence from specialist agents. | Keep one authoritative model and explicit file/revision handoffs. Ask for human approval at release or other company-controlled gates. |
 
 These roles map to the bundled skills: `part-design`,
 `assembly-integration`, `manufacturing-review`, `drawing-release`,
-`quality-validation`, and `cad-administration`.
+`quality-validation`, and `cad-administration`. A seventh, `cad-plans`, is the
+shared authoring guide for plans, projects, generators, naming and `run_batch`.
+
+Every skill opens with the same routing ladder:
+
+1. `execute_cad_plan`, as a plan or a project, for any creation or change;
+2. `run_batch` for reads and chained calls a plan cannot express;
+3. a single typed tool for one isolated query;
+4. `execute_python` only for an API gap the others cannot reach, after naming the gap.
 
 ## Example gated handoff
 
@@ -49,13 +57,22 @@ These roles map to the bundled skills: `part-design`,
 - MCP Skills are discovered and loaded only by hosts that implement the
   extension. They provide workflow context, not multi-agent orchestration.
 - This server controls one SolidWorks session and active-document context.
-  Agents must not concurrently mutate that session; serialize modeling,
-  configuration changes, saves, macro execution, and any Python COM calls.
+  Plans and projects run one at a time per server process. Agents must still
+  not mutate the session concurrently through individual tools: serialize
+  modeling, configuration changes, saves, macro execution and any Python COM
+  calls.
+- The memory guard keeps a shared session alive:
+  - it closes idle, saved documents when RAM or commit runs low;
+  - each server process records the documents it used, and no other server
+    closes them while that record is recent, so subagents on separate server
+    processes do not close each other's work;
+  - unsaved documents are reported in `state.memory.needs_confirmation`, and
+    only the user can approve saving them (`manage_memory`).
 - Keep review agents read-only by convention and, where required, by host-side
   tool policy. A skill is not a security boundary.
-- Use `execute_cad_plan` as the default for multi-step operations supported by
-  the DSL. `inspect_cad_plan` is a useful preflight or diagnostic, not a
-  mandatory extra call for every uncomplicated plan.
+- Use `execute_cad_plan` as the default for every multi-step operation, and a
+  project when several documents are involved. `inspect_cad_plan` is a useful
+  preflight or diagnostic, not a mandatory extra call for every plan.
 - Keep `execute_python` as an explicit escape hatch for an uncovered API call
   or custom query. It runs arbitrary code with server-process privileges and
   does not inherit plan checkpoints, rollback, or resume behavior.
@@ -63,11 +80,19 @@ These roles map to the bundled skills: `part-design`,
   results, units, and checks performed. A tool reporting success is not a
   substitute for engineering approval or external standards validation.
 
-## Host setup
+## Host setup: how skills reach the model
 
-The server advertises the Skills extension and exposes each bundled skill
-through `skills/list`, `skills/get`, and `resources/read`. An MCP host must
-implement Skills over MCP to discover and load these skills; other hosts can
-still use the server's tools and its `instructions` field. See
-[tools.md](tools.md), [dsl.md](dsl.md), and the
+Few hosts implement Skills over MCP yet, so the server delivers the same skills
+four ways. Each client uses whichever it supports:
+
+| Route | Clients | What happens |
+|---|---|---|
+| Skills over MCP (`io.modelcontextprotocol/skills`: `skills/list`, `skills/get`, `skill://solidworks/<name>/...`) | VS Code Copilot, fast-agent, MCP Inspector | The host discovers and loads skills itself. |
+| Native skill folders, written by `solidworks-mcp install` | Claude Code (`~/.claude/skills` or `.claude/skills`), Codex (`~/.codex/skills` or `.agents/skills`) | Installed as `solidworks-<name>`; the client triggers them from their descriptions, with no slash command. A re-run updates them and never overwrites a file you edited. |
+| MCP prompts, one per skill, with an optional `task` argument | Claude Code and any host that shows prompts | Claude Code lists them as `/mcp__solidworks__<skill>`. |
+| Server `instructions` and the `get_skill` tool | Every client (Claude Desktop, Cursor, Antigravity, Windsurf, Gemini CLI, ...) | The instructions carry the routing ladder and the skill catalog. The model calls `get_skill(name)` for a skill and `get_skill(name, file)` for a reference file. |
+
+The extension, resources and digests are unchanged from 1.0, so hosts that
+already loaded the skills keep working. See [tools.md](tools.md),
+[dsl.md](dsl.md), and the
 [MCP Skills extension specification](https://modelcontextprotocol.io/extensions/skills/overview.md).

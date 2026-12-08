@@ -801,9 +801,9 @@ def add_edge_feature(
 ) -> dict:
     """Round or chamfer solid-body edges (or all edges of a face).
 
-    Merges the reference project's ``fillet_edges`` and ``chamfer_edges``, and
-    fixes their central weakness: they required the user to pre-select edges in
-    the GUI (or drop into ``execute_python``) because they had no selection
+    Fillet and chamfer in one tool, without the usual weakness of edge tools
+    that require the user to pre-select edges in
+    the GUI (or drop into ``execute_python``) because they have no selection
     mechanism of their own.
 
     Selection priority is ``edge_indices`` (robust), then ``face_indices`` (every
@@ -1139,7 +1139,7 @@ def create_rib(
 
 
 # ---------------------------------------------------------------------------
-# create_shell -- neither reference project had this
+# create_shell
 # ---------------------------------------------------------------------------
 
 
@@ -1154,8 +1154,7 @@ def create_shell(
 ) -> dict:
     """Hollow the solid to a uniform wall, optionally removing faces.
 
-    A standard modelling operation for any cast or moulded part, and absent from
-    both reference projects.
+    A standard modelling operation for any cast or moulded part.
 
     ``InsertFeatureShell`` lives on ``IModelDoc2`` itself, **not**
     ``IFeatureManager`` (verified via the interface's own type info -- calling it on
@@ -1210,7 +1209,7 @@ def create_shell(
 
 
 # ---------------------------------------------------------------------------
-# create_hole -- neither reference project had this
+# create_hole
 # ---------------------------------------------------------------------------
 
 
@@ -1228,7 +1227,7 @@ def create_hole(
     """Cut a simple round hole on a face at a given point.
 
     ``SimpleHole2`` in one call, versus the sketch-circle-then-cut-extrude
-    sequence both reference projects required. The hole stays a recognisable
+    sequence. The hole stays a recognisable
     Hole feature in the tree, so drawings can auto-generate hole callouts for it.
 
     ``SimpleHole2`` itself carries **no position parameter at all** -- verified

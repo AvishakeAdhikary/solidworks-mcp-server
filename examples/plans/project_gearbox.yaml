@@ -1,0 +1,104 @@
+# A small gearbox as one project: a housing, a cover, a family of shafts, the
+# assembly and its drawing -- five SolidWorks files from ONE execute_cad_plan call.
+#
+#   inspect_cad_plan("examples/plans/project_gearbox.yaml")    -- paths, order, problems
+#   execute_cad_plan("examples/plans/project_gearbox.yaml", dry_run=true)
+#   execute_cad_plan("examples/plans/project_gearbox.yaml")
+#
+# No output_dir: files go next to this plan, in the standard layout
+#   GBX_Gearbox/01_Parts/GBX-P0001_Housing.SLDPRT ... 03_Drawings/GBX-A0001_Gearbox.SLDDRW
+# unless that folder already has a naming convention, which is then followed.
+# Parts are saved and closed as soon as they are built; the assembly loads them
+# from disk. Add mates after an analyze_assembly(faces) call gives face indices.
+version: 1
+project: {name: Gearbox, code: GBX, revision: A}
+units: mm
+parameters:
+  width: 120
+  depth: 80
+  height: 60
+  wall: 4
+  bore: 20
+documents:
+  - id: housing
+    name: Housing
+    properties: {Material: "AISI 1020", DrawnBy: Design}
+    exports: [STEP]
+    plan:
+      features:
+        - id: Housing_Sketch
+          op: sketch
+          plane: top
+          entities:
+            - {type: center_rectangle, cx: 0, cy: 0, x1: $width / 2, y1: $depth / 2}
+        - {id: Housing_Block, op: extrude, profile: Housing_Sketch, depth: $height}
+        - {id: Housing_Shell, op: shell, thickness: $wall, remove: {of: Housing_Block, select: top}}
+        - id: Bore_Sketch
+          op: sketch
+          plane: front
+          entities:
+            - {type: circle, cx: 0, cy: $height / 2, radius: $bore / 2 + 1}
+        - {id: Shaft_Bore, op: cut, profile: Bore_Sketch, depth: $depth + 10, mid_plane: true}
+        - {id: Housing_Material, op: material, material: "AISI 1020"}
+
+  - id: cover
+    name: Cover
+    plan:
+      features:
+        - id: Cover_Sketch
+          op: sketch
+          plane: top
+          entities:
+            - {type: center_rectangle, cx: 0, cy: 0, x1: $width / 2, y1: $depth / 2}
+        - {id: Cover_Plate, op: extrude, profile: Cover_Sketch, depth: $wall}
+        - id: Bolt_Hole_Sketch
+          op: sketch
+          on: {of: Cover_Plate, select: top}
+          entities:
+            - {type: circle, cx: $width / 2 - 10, cy: $depth / 2 - 10, radius: 3}
+        - {id: Bolt_Hole, op: cut, profile: Bolt_Hole_Sketch, through_all: true}
+        - id: Bolt_Hole_Pattern
+          op: pattern
+          type: linear
+          features: [Bolt_Hole]
+          direction: X
+          count: 2
+          spacing: $width - 20
+          flip: true
+
+  # A family: one document per row, ids shaft_100 and shaft_150.
+  - id: shaft
+    name: "Shaft {length}"
+    for_each: {as: length, values: [100, 150]}
+    plan:
+      features:
+        - id: Shaft_Sketch
+          op: sketch
+          plane: front
+          entities:
+            - {type: circle, cx: 0, cy: 0, radius: $bore / 2}
+        - {id: Shaft_Body, op: extrude, profile: Shaft_Sketch, depth: $length}
+        - id: Shaft_End_Chamfer
+          op: chamfer
+          distance: 1
+          edges: {of: Shaft_Body, type: circular, count: all}
+
+  - id: gearbox
+    name: Gearbox
+    type: assembly
+    keep_open: true
+    plan:
+      features:
+        - {id: Housing_1, op: component, file: "@housing", fixed: true}
+        - {id: Cover_1, op: component, file: "@cover", position: [0, 70, 0]}
+        - {id: Shaft_1, op: component, file: "@shaft_150", position: [0, 30, -75]}
+
+  - id: gearbox_drawing
+    type: drawing
+    drawing_of: gearbox
+    exports: [PDF]
+    plan:
+      features:
+        - {id: Front_View, op: view, view: front, position: [120, 150], scale: 0.5}
+        - {id: Top_View, op: view, view: top, position: [120, 60], scale: 0.5}
+        - {id: Iso_View, op: view, view: isometric, position: [300, 150], scale: 0.4}

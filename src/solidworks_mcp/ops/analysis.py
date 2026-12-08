@@ -660,8 +660,7 @@ def compare_documents(
     """Objectively compare two parts or assemblies.
 
     The verification half of any rebuild or round-trip workflow: build a part from a
-    recipe, then prove it matches the original instead of eyeballing it. Neither
-    reference project offered this from Python.
+    recipe, then prove it matches the original instead of eyeballing it.
 
     Each argument is either an absolute file path (opened from disk) or the title of
     an already-open document, so an unsaved rebuild can be compared too.

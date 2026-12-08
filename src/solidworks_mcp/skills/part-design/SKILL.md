@@ -1,22 +1,97 @@
 ---
 name: part-design
-description: Design and modify SolidWorks parts from engineering requirements. Use for sketches, features, sheet metal, materials, dimensions, and verified part saves.
+description: Design and modify SolidWorks parts from engineering requirements in one CAD plan. Use for sketches, extrudes, holes, patterns, fillets, shells, sweeps, lofts, reference geometry, sheet metal, materials, dimensions, configurations and verified saves.
 ---
 
 # Part design
 
-Act as the design-engineering workflow guide; confirm missing dimensions, units, material, document mode (new or active), and save destination rather than inventing requirements.
+## Routing (strict, in this order)
 
-## Preferred route
+1. **`execute_cad_plan`**: the whole part (or a family of parts) in one plan.
+2. **`run_batch`**: reads such as `analyze_model` feature or dimension listings, chained in one call.
+3. **A single typed tool**: one isolated query or tweak only.
+4. **`execute_python`, last resort**: an API gap no op reaches. State the gap first.
 
-- For a multi-step part whose operations are represented by the CAD DSL, create one complete version-1 YAML plan and call `execute_cad_plan`. Use semantic selectors and stable feature IDs; include `verification.expect` when the request supplies measurable expectations.
-- The executor validates the plan before changing SolidWorks, runs its steps, reports partial failures, checkpoints progress, and can resume with `resume_from`. If a run is partial, preserve its execution ID and correct the cause before resuming; do not blindly rerun the whole build.
-- Use `inspect_cad_plan` when the user requests a preflight, when plan validity/order is uncertain, or to diagnose a validation problem. It is an additional call, so do not make it a mandatory round trip for every straightforward plan.
-- For a single isolated operation, use the matching typed tool when that is clearer than creating a plan.
-- Respect the plan schema and supported ops in the tool descriptions. Do not silently substitute unsupported features or guessed geometry.
+Plan syntax, projects and generators are covered by the `cad-plans` skill
+(`get_skill("cad-plans")`). Op fields: `describe_cad_ops(ops=[...])`.
 
-## Python escape hatch
+## Before writing the plan
 
-Use `execute_python` only when the requested SolidWorks API operation or a custom inspection is not covered by the typed tools or DSL. Do not use it as an alternate syntax for routine DSL-supported modeling.
+Confirm what the request leaves open, and never invent it:
 
-It executes arbitrary Python in the server process with its privileges, changes are not checkpointed or rolled back, and it has no plan-resume behavior. Explain the unsupported gap, keep scripts narrowly scoped, use the provided `compat` helpers for version-portable COM calls, and report exactly what was changed or inspected.
+* governing dimensions and units, material, and any tolerance that drives geometry;
+* new part or the active one (`document.mode`);
+* where files go: an existing project folder (its naming is followed) or a new one.
+
+Put every driving value in `parameters`, so a revision is a one-line change.
+
+## Build order that rebuilds reliably
+
+1. Base sketch on a standard plane (`front`, `top`, `right`), fully defined with
+   `constraints` and `dimensions` when the design intent matters.
+2. Base feature: `extrude`, `revolve`, `sweep` or `loft`.
+3. Secondary features on faces chosen by selectors: `{of: Base_Plate, select: front}`.
+   Never use guessed indices.
+4. `hole` features, then `pattern` (linear, circular or mirror) for repeats.
+5. Fillets and chamfers last, so edge selections stay stable.
+6. `shell`, `material`, `appearance`, `properties`.
+
+## Example: a bracket in one call
+
+```yaml
+version: 1
+document: {type: part, mode: new, name: Motor_Bracket}
+units: mm
+parameters: {width: 100, depth: 60, t: 6, hole_d: 6.6, pitch: 40}
+features:
+  - id: Bracket_Sketch
+    op: sketch
+    plane: front
+    entities: [{type: rectangle, x1: 0, y1: 0, x2: $width, y2: $depth}]
+  - {id: Bracket_Plate, op: extrude, profile: Bracket_Sketch, depth: $t}
+  - {id: Mount_Hole, op: hole, on: {of: Bracket_Plate, select: front}, at: [10, 10, $t], diameter: $hole_d, through_all: true}
+  - {id: Mount_Hole_Pattern, op: pattern, type: linear, features: [Mount_Hole], count: 3, spacing: $pitch}
+  - {id: Bracket_Fillets, op: fillet, radius: 4, edges: {of: Bracket_Plate, type: straight, direction: z, count: all}}
+  - {id: Bracket_Material, op: material, material: "6061 Alloy"}
+  - {id: Bracket_Properties, op: properties, properties: {Description: Motor bracket, Material: "6061 Alloy"}}
+verification: {rebuild: true, expect: {bodies: 1}}
+```
+
+For several related parts, or a part with its drawing, write a **project**
+(`documents:`) instead. Files are then saved as `<CODE>-P0001_<Name>.SLDPRT` in
+`01_Parts/`, or in the existing folder's convention.
+
+## Editing an existing part
+
+* Read first, in one `run_batch`: `analyze_model(analysis_type="features")` (tree and
+  driving dimensions) plus `analyze_model(analysis_type="summary")`.
+* Then one plan with `document: {mode: active}` and the changes as ops:
+  * `dimension` (e.g. `name: "D1@Base_Sketch"`) to change a size;
+  * `edit` to suppress, unsuppress or delete a feature;
+  * `configuration` to switch configurations;
+  * new features that reference existing ones by their tree names in selectors.
+
+## Sheet metal
+
+Start with `base_flange` (thickness, bend radius, K-factor), then `edge_flange`, `hem` and
+`sheet_metal` (miter flange, tab and slot, sketched bend, fold, flat pattern). See
+`get_skill("cad-plans", file="references/sheet-metal-ops.md")`. In a project, set
+`kind: sheet_metal` so the file goes to `04_Sheet_Metal/` with the `SM` code.
+
+## Feature names
+
+Descriptive PascalCase ids become tree names: `Base_Plate`, `Shaft_Bore`,
+`Mount_Hole_Pattern`, `Front_Plane_Sketch`. Never `s1`, `f2`.
+
+## After the run
+
+* `status: done` comes with `verify`; report it with the saved path.
+* `status: partial`: fix the failed step, then resume with `resume_from=<execution_id>`.
+* Selector errors list the candidates. Narrow with `near`, `type` or `radius`; don't
+  fall back to indices or Python.
+
+## Last resort: execute_python
+
+Only for an API operation that no op or typed tool reaches (e.g. a niche feature type).
+Name the gap, keep the script to that gap, use the `compat` helpers, and report what
+changed. It has no validation, checkpoint, rollback or resume.
