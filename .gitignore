@@ -20,3 +20,6 @@ reference-projects/
 .playwright-mcp/
 # Live benchmark recordings (machine-specific)
 benchmarks/results/
+
+# Local secrets (live-testing credentials)
+.env*

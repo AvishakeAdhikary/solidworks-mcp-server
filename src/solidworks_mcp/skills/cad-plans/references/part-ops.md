@@ -64,7 +64,7 @@ Round the selected edges. *Documents: part.*
 
 Chamfer the selected edges (distance-angle, or distance-distance with distance2). *Documents: part.*
 - Fields: `edges`* (edge selector), `distance`* (length), `angle` (angle), `distance2` (length).
-- Example: `{id: Top_Chamfer, op: chamfer, edges: {of: Base_Plate, type: straight, normal: z, count: all}, distance: 1}`
+- Example: `{id: Top_Chamfer, op: chamfer, edges: {of: Base_Plate, select: front, count: all}, distance: 1}`
 
 ## `shell`
 

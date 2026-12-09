@@ -22,7 +22,7 @@ EXAMPLES: dict[str, str] = {
     "cut": "{id: Pocket_Cut, op: cut, profile: Pocket_Sketch, depth: 5}",
     "revolve": "{id: Shaft, op: revolve, profile: Shaft_Profile, axis: [0, 0, 100, 0], angle: 360}",
     "fillet": "{id: Edge_Fillets, op: fillet, edges: {of: Base_Plate, type: straight, direction: z, count: all}, radius: 3}",
-    "chamfer": "{id: Top_Chamfer, op: chamfer, edges: {of: Base_Plate, type: straight, normal: z, count: all}, distance: 1}",
+    "chamfer": "{id: Top_Chamfer, op: chamfer, edges: {of: Base_Plate, select: front, count: all}, distance: 1}",
     "shell": "{id: Housing_Shell, op: shell, thickness: 2, remove: {of: Base_Plate, select: front}}",
     "material": "{id: Material, op: material, material: 'AISI 304'}",
     "appearance": "{id: Paint, op: appearance, color: '#3366cc'}",
@@ -90,6 +90,17 @@ GROUPS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: How selector kinds read in the reference.
+SELECTOR_LABELS = {
+    "faces": "face",
+    "edges": "edge",
+    "any_faces": "face (solid or surface)",
+    "any_edges": "edge (solid or surface)",
+    "segments": "sketch-segment",
+    "bodies": "body",
+}
+
+
 def _type_name(annotation: Any) -> str:
     origin = typing.get_origin(annotation)
     args = typing.get_args(annotation)
@@ -120,7 +131,7 @@ def _type_name(annotation: Any) -> str:
 def _field(name: str, info: FieldInfo, spec) -> dict:
     out: dict = {"type": _type_name(info.annotation)}
     if name in spec.selectors:
-        out["type"] = f"{spec.selectors[name][:-1]} selector"
+        out["type"] = f"{SELECTOR_LABELS.get(spec.selectors[name], spec.selectors[name])} selector"
     kind = spec.fields.get(name)
     if kind:
         out["unit"] = {"length": "plan units", "angle": "degrees"}.get(kind, kind)
@@ -159,6 +170,8 @@ def describe(ops: list[str] | None = None) -> dict:
             "fields": fields,
             "example": EXAMPLES.get(op),
         }
+        if spec.variants:
+            out[op]["types"] = dict(spec.variants)
     result: dict = {
         "ops": out,
         "common": "Every feature also takes id (required, becomes the tree name) and after: [ids].",

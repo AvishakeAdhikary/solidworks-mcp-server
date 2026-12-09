@@ -15,6 +15,7 @@ from . import expressions, registry
 from .errors import DslError, join_path
 from .expressions import Quantity
 from .ir import FeatureNode, PlanIR, frozen
+from .nested import WithSelectors
 from .schema import SUPPORTED_VERSIONS, PlanSpec
 from .selectors import build as build_selector
 
@@ -219,7 +220,11 @@ def _normalize_feature(feature: dict, position: int, prefix: str, params, unit_m
         if name in op_spec.selectors:
             selectors[name] = _selector(op_spec.selectors[name], value, convert, path)
         elif name in op_spec.normalize:
-            args[name] = op_spec.normalize[name](value, convert, path)
+            normalized = op_spec.normalize[name](value, convert, path)
+            if isinstance(normalized, WithSelectors):
+                selectors.update(normalized.selectors)
+                normalized = normalized.value
+            args[name] = normalized
         elif name in op_spec.fields:
             args[name] = convert(value, op_spec.fields[name], path)
         else:

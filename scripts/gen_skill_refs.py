@@ -70,6 +70,18 @@ mappings, for example `on: {of: Base_Plate, select: front}` or
 | `index` | an explicit stable index, last resort |
 | `count` | `one` (default), `all`, or a number |
 
+### Selector kinds
+
+Each selector field documents its kind. `face`/`edge` selectors see **solid** bodies only.
+The other kinds belong to newer ops:
+
+| Kind | Candidates | Notes |
+|---|---|---|
+| face / edge | faces or edges of solid bodies | `of` = a feature id |
+| face / edge (solid or surface) | the same over solid **and** surface bodies | for surface ops; solid indices are unchanged |
+| body | solid then surface bodies | `type: solid` or `type: sheet`; `select: largest`; `of` = bodies of that feature |
+| sketch-segment | segments of one sketch, in creation order | `of` = a `sketch`/`sketch3d` id (required); construction lines skipped; `near` is in the sketch's coordinates (model coordinates for a 3D sketch) |
+
 Directions are SolidWorks world axes. A sketch on the Front Plane extruded in +Z has its
 top face at `front`. Too many indistinguishable matches fail with
 `FACE_SELECTION_AMBIGUOUS` / `EDGE_SELECTION_AMBIGUOUS` (candidates listed), none with
@@ -139,9 +151,10 @@ def render_ops(title: str, intro: str, groups: tuple[str, ...]) -> str:
             "",
             f"{op['summary']} *Documents: {docs}.*",
             f"- Fields: {_fields(op)}.",
-            f"- Example: `{op['example']}`",
-            "",
         ]
+        for kind, uses in op.get("types", {}).items():
+            lines.append(f"  - `type: {kind}`: {uses}")
+        lines += [f"- Example: `{op['example']}`", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 

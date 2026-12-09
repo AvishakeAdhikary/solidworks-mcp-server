@@ -44,15 +44,55 @@ _GUID = re.compile(r"^\{?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-
 
 
 def _read_registry() -> list[dict]:
-    """Registered add-ins from the registry (read-only). Empty off Windows."""
+    """Registered add-ins from the registry (read-only). Empty off Windows.
+
+    Two keys hold registrations: the shared ``SOFTWARE\\SolidWorks\\AddIns`` and
+    the per-release ``SOFTWARE\\SolidWorks\\SOLIDWORKS <year>\\Addins``. Verified on
+    2023 SP5: CAM, Design Checker, ScanTo3D, TolAnalyst, Costing and others are
+    registered only under the per-release key, so reading the shared key alone
+    missed eleven installed add-ins. Entries from the per-release key carry
+    ``scope: "SOLIDWORKS <year>"``; a GUID present in both is listed once.
+    """
     try:
         import winreg
     except ImportError:
         return []
-    entries = []
     flags = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+    entries: list[dict] = []
+    seen: set[str] = set()
+    for path, scope in _registry_roots(winreg, flags):
+        for entry in _read_key(winreg, flags, path):
+            if entry["guid"] in seen:
+                continue
+            seen.add(entry["guid"])
+            if scope:
+                entry["scope"] = scope
+            entries.append(entry)
+    return entries
+
+
+def _registry_roots(winreg, flags) -> list[tuple[str, str | None]]:
+    roots: list[tuple[str, str | None]] = [(r"SOFTWARE\SolidWorks\AddIns", None)]
     try:
-        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\SolidWorks\AddIns", 0, flags)
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\SolidWorks", 0, flags) as key:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(key, index)
+                except OSError:
+                    break
+                index += 1
+                if re.fullmatch(r"SOLIDWORKS \d{4}", name, flags=re.IGNORECASE):
+                    roots.append((rf"SOFTWARE\SolidWorks\{name}\Addins", name))
+    except OSError:
+        pass
+    return roots
+
+
+def _read_key(winreg, flags, path: str) -> list[dict]:
+    entries = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, flags)
     except OSError:
         return []
     with root:
@@ -63,34 +103,40 @@ def _read_registry() -> list[dict]:
             except OSError:
                 break
             index += 1
-            entry = {
-                "guid": guid.strip("{}").lower(),
-                "title": None,
-                "description": None,
-                "load_at_startup": None,
-            }
-            try:
-                with winreg.OpenKey(root, guid, 0, flags) as key:
-                    for field, name in (("title", "Title"), ("description", "Description")):
-                        try:
-                            entry[field] = winreg.QueryValueEx(key, name)[0]
-                        except OSError:
-                            pass
-                    try:
-                        entry["load_at_startup"] = bool(winreg.QueryValueEx(key, "")[0])
-                    except OSError:
-                        pass
-            except OSError:
-                continue
-            try:
-                with winreg.OpenKey(
-                    winreg.HKEY_CLASSES_ROOT, rf"CLSID\{{{entry['guid']}}}\InprocServer32", 0, flags
-                ) as key:
-                    entry["dll"] = winreg.QueryValueEx(key, "")[0] or None
-            except OSError:
-                entry["dll"] = None
-            entries.append(entry)
+            entry = _read_entry(winreg, flags, root, guid)
+            if entry is not None:
+                entries.append(entry)
     return entries
+
+
+def _read_entry(winreg, flags, root, guid: str) -> dict | None:
+    entry = {
+        "guid": guid.strip("{}").lower(),
+        "title": None,
+        "description": None,
+        "load_at_startup": None,
+    }
+    try:
+        with winreg.OpenKey(root, guid, 0, flags) as key:
+            for field, name in (("title", "Title"), ("description", "Description")):
+                try:
+                    entry[field] = winreg.QueryValueEx(key, name)[0]
+                except OSError:
+                    pass
+            try:
+                entry["load_at_startup"] = bool(winreg.QueryValueEx(key, "")[0])
+            except OSError:
+                pass
+    except OSError:
+        return None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CLASSES_ROOT, rf"CLSID\{{{entry['guid']}}}\InprocServer32", 0, flags
+        ) as key:
+            entry["dll"] = winreg.QueryValueEx(key, "")[0] or None
+    except OSError:
+        entry["dll"] = None
+    return entry
 
 
 def list_addins(session: SolidWorksSession | None = None) -> list[dict]:
@@ -219,6 +265,30 @@ def _load(app, dll: str) -> tuple[int | None, str | None]:
     except Exception as exc:  # noqa: BLE001 - reported; GetAddInObject decides
         return None, f"{type(exc).__name__}: {exc}"
     return (int(code) if isinstance(code, int) else None), None
+
+
+def ensure_loaded(session: SolidWorksSession, title_patterns: tuple[str, ...]) -> dict:
+    """Load the first registered add-in whose title matches one of ``title_patterns``.
+
+    Idempotent and best effort: an add-in that is already loaded is left alone, and a
+    missing or unloadable one is reported rather than raised, so a feature that only
+    *benefits* from an add-in (ScanTo3D for mesh surfaces) can still try its API.
+    Returns ``{"addin": title, "loaded": bool, "action": "already_loaded|loaded|not_registered|failed"}``.
+    """
+    entries = _read_registry()
+    for pattern in title_patterns:
+        rx = re.compile(pattern, re.IGNORECASE)
+        for entry in entries:
+            if not entry.get("title") or not rx.search(entry["title"]):
+                continue
+            if _is_loaded(session.app, entry["guid"]):
+                return {"addin": entry["title"], "loaded": True, "action": "already_loaded"}
+            try:
+                add_addin(session, entry["guid"])
+            except (ToolError, SolidWorksError) as exc:
+                return {"addin": entry["title"], "loaded": False, "action": "failed", "error": str(exc)}
+            return {"addin": entry["title"], "loaded": True, "action": "loaded"}
+    return {"addin": None, "loaded": False, "action": "not_registered", "wanted": list(title_patterns)}
 
 
 def remove_addin(session: SolidWorksSession, identifier: str, *, unregister: bool = False) -> dict:

@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _table: dict[str, int] | None = None
+#: Members of each enum, by enum name (filled alongside ``_table``).
+_by_enum: dict[str, dict[str, int]] = {}
 _source: str = "not attempted"
 
 
@@ -85,8 +87,10 @@ def _load_table() -> dict[str, int]:  # noqa: C901 - pre-existing, live-verified
                     continue
                 type_info = library.GetTypeInfo(index)
                 attributes = type_info.GetTypeAttr()
+                enum_name = library.GetDocumentation(index)[0]
             except Exception:
                 continue
+            members = _by_enum.setdefault(enum_name, {})
 
             # The enum member count is TYPEATTR.cVars -- index 7, not 8. Index 8 is
             # cImplTypes, which is always 0 for an enum, so reading it there silently
@@ -109,6 +113,7 @@ def _load_table() -> dict[str, int]:  # noqa: C901 - pre-existing, live-verified
                     continue
                 if isinstance(value, int):
                     table[name] = value
+                    members[name] = value
     except Exception as exc:
         logger.debug("Enumerating swconst failed: %s", exc)
 
@@ -124,6 +129,18 @@ def table() -> dict[str, int]:
             if _table is None:
                 _table = _load_table()
     return _table
+
+
+def members(enum_name: str, fallback: dict[str, int] | None = None) -> dict[str, int]:
+    """Every member of the ``swconst`` enum ``enum_name`` (``{member: value}``).
+
+    Catalog lookups (Hole Wizard standards, paper sizes) match names against this
+    rather than hard-coding values. ``fallback`` is returned when the type library
+    is unavailable.
+    """
+    table()
+    found = _by_enum.get(enum_name)
+    return dict(found) if found else dict(fallback or {})
 
 
 def resolve(name: str, fallback: int) -> int:

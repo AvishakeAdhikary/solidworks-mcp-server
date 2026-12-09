@@ -55,6 +55,8 @@ class OpSpec:
     #: Names that are *either* a plan id or an existing tree name. Those that turn
     #: out to be plan ids become ordering dependencies; the rest pass through.
     soft_refs: Callable[[Mapping], list[str]] | None = None
+    #: For ops with a ``type`` field: each type and the fields it uses, for docs.
+    variants: Mapping[str, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -860,11 +862,26 @@ REGISTRY.update(
 )
 
 
-def _register_extra() -> None:
-    from . import ops_extra
+#: Modules that add ops, in order. Each exposes ``specs() -> {name: OpSpec}``.
+EXTRA_MODULES = (
+    "ops_extra",
+    "ops_geometry",
+    "ops_holes",
+    "ops_drawing",
+    "ops_weldments",
+    "ops_surfaces",
+)
 
-    for name, spec in ops_extra.specs().items():
-        REGISTRY.setdefault(name, spec)
+
+def _register_extra() -> None:
+    import importlib
+
+    for module_name in EXTRA_MODULES:
+        module = importlib.import_module(f"{__package__}.{module_name}")
+        for name, spec in module.specs().items():
+            if name in REGISTRY:
+                raise RuntimeError(f"op '{name}' from {module_name} is already registered")
+            REGISTRY[name] = spec
 
 
 _register_extra()

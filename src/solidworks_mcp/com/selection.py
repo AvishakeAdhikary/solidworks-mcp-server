@@ -546,3 +546,155 @@ def body_summary(doc) -> dict:
         "vertices": vertices,
         "volume": round(volume, 12),
     }
+
+
+# ---------------------------------------------------------------------------
+# The "any body" index space: solid bodies first, then sheet (surface) bodies
+# ---------------------------------------------------------------------------
+#
+# Surface features, weldment trims and thicken work on sheet bodies too, which the
+# solid-only enumeration above leaves out. Adding them there would shift nothing for
+# solid faces (they come first) but would change what an un-scoped selector can
+# match in existing plans, so the wider space is separate: the ``any_faces`` /
+# ``any_edges`` / ``bodies`` selector kinds and the ops that take them use it. A
+# solid face has the same index in both spaces.
+
+
+def sheet_bodies(doc) -> list:
+    """Every visible surface (sheet) body of a part."""
+    bodies = pm(doc, "GetBodies2", enums.BODY_SHEET, True, default=None)
+    return compat.as_list(bodies)
+
+
+def all_bodies(doc) -> list:
+    """Solid bodies (in :func:`solid_bodies` order), then sheet bodies."""
+    return solid_bodies(doc) + sheet_bodies(doc)
+
+
+def flatten_faces_all(doc) -> list:
+    """Faces of :func:`all_bodies`; solid faces keep their :func:`flatten_faces` index."""
+    faces = []
+    for body in all_bodies(doc):
+        faces.extend(compat.as_list(pm(body, "GetFaces", default=None)))
+    return faces
+
+
+def flatten_edges_all(doc) -> list:
+    """Edges of :func:`all_bodies`; solid edges keep their :func:`flatten_edges` index."""
+    edges = []
+    for body in all_bodies(doc):
+        edges.extend(compat.as_list(pm(body, "GetEdges", default=None)))
+    return edges
+
+
+def entities_at(candidates: list, indices, noun: str) -> list:
+    """The entities at ``indices`` of ``candidates``; raises ``ValueError`` naming a bad index."""
+    out = []
+    for index in indices:
+        if not isinstance(index, int) or index < 0 or index >= len(candidates):
+            raise ValueError(
+                f"{noun} index {index} is out of range: there are {len(candidates)} "
+                f"(0-{len(candidates) - 1})."
+            )
+        out.append(candidates[index])
+    return out
+
+
+def select_entities(doc, entities: list, mark: int = 0, append: bool = False) -> bool:
+    """Select entity objects (faces, edges, bodies, sketch segments) with one mark."""
+    for offset, entity in enumerate(entities):
+        if not select_entity(entity, append=append or offset > 0, mark=mark, doc=doc):
+            return False
+    return True
+
+
+def body_geometry(body, precision: int = 6) -> dict:
+    """Describe a body: type, bounding box centre, volume or area, face count."""
+    info: dict = {}
+    body_type = pm(body, "GetType", default=None)
+    info["body_type"] = "sheet" if body_type == enums.BODY_SHEET else "solid"
+    box = compat.as_floats(pm(body, "GetBodyBox", default=None))
+    if len(box) >= 6:
+        info["point"] = _clean([(box[i] + box[i + 3]) / 2.0 for i in range(3)], precision)
+        info["box"] = {"min": _clean(box[0:3], precision), "max": _clean(box[3:6], precision)}
+    props = compat.as_floats(pm(body, "GetMassProperties", 1.0, default=None))
+    if info["body_type"] == "solid" and len(props) >= 4:
+        info["volume"] = round(props[3], 12)
+    elif len(props) >= 5:
+        info["area"] = round(props[4], 12)
+    name = pm(body, "Name", default=None)
+    if isinstance(name, str):
+        info["name"] = name
+    info["faces"] = int(pm(body, "GetFaceCount", default=0) or 0)
+    return info
+
+
+def bodies_of_feature(doc, feature) -> list[int]:
+    """Indices (in :func:`all_bodies`) of the bodies that own ``feature``'s faces."""
+    everything = all_bodies(doc)
+    found: list[int] = []
+    for face in compat.as_list(pm(feature, "GetFaces", default=None)):
+        body = pm(face, "GetBody", default=None)
+        index = index_of_entity(everything, body) if body is not None else -1
+        if index >= 0 and index not in found:
+            found.append(index)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Sketch segments (structural members, weld paths, composite curves)
+# ---------------------------------------------------------------------------
+
+
+def sketch_of(doc, name: str):
+    """The ``ISketch`` of the sketch feature ``name`` (2D or 3D), or ``None``."""
+    feature = compat.find_feature(doc, name)
+    if feature is None:
+        return None
+    return pm(feature, "GetSpecificFeature2", default=None)
+
+
+def sketch_segments(sketch) -> list:
+    """Every segment of ``sketch`` in ``GetSketchSegments`` order (the segment index space)."""
+    return compat.as_list(pm(sketch, "GetSketchSegments", default=None))
+
+
+def segment_geometry(segment, precision: int = 6) -> dict:
+    """Describe a sketch segment like an edge: start, end, mid, length, circle.
+
+    Coordinates are the curve's, which for a 3D sketch are model coordinates.
+    """
+    info: dict = {}
+    curve = pm(segment, "GetCurve", default=None)
+    if curve is not None:
+        params = compat.as_floats(pm(curve, "GetEndParams", default=None))
+        if len(params) >= 2:
+            start, end = params[0], params[1]
+            for key, value in (("start", start), ("end", end), ("mid", (start + end) / 2.0)):
+                point = curve_point(curve, value)
+                if len(point) >= 3:
+                    info[key] = _clean(point[0:3], precision)
+            length = pm(curve, "GetLength3", start, end, default=None)
+            try:
+                info["length"] = round(float(length), precision) if length is not None else None
+            except (TypeError, ValueError):
+                pass
+        try:
+            if bool(pm(curve, "IsCircle", default=False)):
+                circle = compat.as_floats(pm(curve, "CircleParams", default=None))
+                if len(circle) >= 7:
+                    info["circle"] = {
+                        "center": _clean(circle[0:3], precision),
+                        "axis": _clean(circle[3:6], precision),
+                        "radius": round(circle[6], precision),
+                    }
+        except Exception:
+            pass
+    if info.get("length") is None:
+        info.pop("length", None)
+        length = pm(segment, "GetLength", default=None)
+        if isinstance(length, (int, float)):
+            info["length"] = round(float(length), precision)
+    if bool(pm(segment, "ConstructionGeometry", default=False)):
+        info["construction"] = True
+    return info

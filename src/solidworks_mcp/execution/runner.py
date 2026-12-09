@@ -23,6 +23,7 @@ from collections.abc import Callable
 
 from ..com import compat
 from ..com.compat import pm
+from ..dsl import registry
 from ..dsl.errors import DslError
 from ..dsl.ir import PlanIR
 from ..dsl.steps import CompiledStep, NodeName, OpCall, RefName, SelectorArg, StepResult
@@ -279,47 +280,48 @@ class Runner:
             self._rename_closed_sketches(ir, record, doc)
 
     def _materialize(self, call: OpCall, node, record: ExecutionRecord, results: list | None = None) -> dict:
-        kwargs = {}
-        for key, value in call.kwargs.items():
-            if isinstance(value, (list, tuple, dict)):
-                kwargs[key] = self._names_in(value, record)
-                continue
-            if isinstance(value, RefName):
-                kwargs[key] = self._ref_name(value, record)
-                continue
-            if isinstance(value, StepResult):
-                earlier = (results or [])[value.call] if value.call < len(results or []) else None
-                found = (earlier or {}).get(value.key)
-                if not found:
-                    raise ToolError(
-                        "STEP_FAILED", f"'{node.id}': call {value.call} returned no '{value.key}'."
-                    )
-                kwargs[key] = found
-                continue
-            if isinstance(value, SelectorArg):
-                label = f"{node.id}.{value.name}"
-                indices = resolve.resolve(
-                    self.session, node.selectors[value.name], record.features(), label=label
-                )
-                if value.many:
-                    kwargs[key] = indices
-                elif len(indices) == 1:
-                    kwargs[key] = indices[0]
-                else:
-                    selector = node.selectors[value.name]
-                    raise DslError(
-                        selector.ambiguity_code,
-                        f"{label} needs exactly one {selector.kind[:-1]} but matched {len(indices)}.",
-                        hint="Use count: one with near/type to narrow it, or index:.",
-                    )
-            elif isinstance(value, NodeName):
-                name = record.nodes[value.node_id].sw_name
-                if not name:
-                    raise ToolError("STEP_FAILED", f"'{value.node_id}' has no tree name yet.")
-                kwargs[key] = name
-            else:
-                kwargs[key] = value
-        return kwargs
+        return {key: self._value(value, node, record, results or []) for key, value in call.kwargs.items()}
+
+    def _value(self, value, node, record: ExecutionRecord, results: list):
+        """Replace every placeholder, including ones nested in lists and dicts.
+
+        Nested selectors (structural-member groups, weld paths) and step results
+        resolve exactly like top-level ones.
+        """
+        if isinstance(value, dict):
+            return {k: self._value(v, node, record, results) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._value(v, node, record, results) for v in value]
+        if isinstance(value, RefName):
+            return self._ref_name(value, record)
+        if isinstance(value, StepResult):
+            earlier = results[value.call] if value.call < len(results) else None
+            found = (earlier or {}).get(value.key)
+            if found is None or found == "":
+                raise ToolError("STEP_FAILED", f"'{node.id}': call {value.call} returned no '{value.key}'.")
+            return found
+        if isinstance(value, SelectorArg):
+            return self._selector_value(value, node, record)
+        if isinstance(value, NodeName):
+            name = record.nodes[value.node_id].sw_name
+            if not name:
+                raise ToolError("STEP_FAILED", f"'{value.node_id}' has no tree name yet.")
+            return name
+        return value
+
+    def _selector_value(self, value: SelectorArg, node, record: ExecutionRecord):
+        label = f"{node.id}.{value.name}"
+        selector = node.selectors[value.name]
+        indices = resolve.resolve(self.session, selector, record.features(), label=label)
+        if value.many:
+            return indices
+        if len(indices) == 1:
+            return indices[0]
+        raise DslError(
+            selector.ambiguity_code,
+            f"{label} needs exactly one {selector.noun} but matched {len(indices)}.",
+            hint="Use count: one with near/type to narrow it, or index:.",
+        )
 
     @staticmethod
     def _ref_name(value: RefName, record: ExecutionRecord) -> str:
@@ -328,21 +330,6 @@ class Runner:
         if node_record is not None and node_record.sw_name:
             return node_record.sw_name
         return value.name
-
-    def _names_in(self, value, record: ExecutionRecord):
-        """Replace :class:`NodeName` / :class:`RefName` placeholders nested in lists and dicts."""
-        if isinstance(value, RefName):
-            return self._ref_name(value, record)
-        if isinstance(value, NodeName):
-            name = record.nodes[value.node_id].sw_name
-            if not name:
-                raise ToolError("STEP_FAILED", f"'{value.node_id}' has no tree name yet.")
-            return name
-        if isinstance(value, dict):
-            return {k: self._names_in(v, record) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self._names_in(v, record) for v in value]
-        return value
 
     # -- naming (STA thread) ---------------------------------------------------
 
@@ -372,7 +359,7 @@ class Runner:
             compat.feature_name(pm(manager, "ActiveSketch", default=None), default=None) if manager else None
         )
         for node in ir.nodes:
-            if node.op != "sketch":
+            if registry.get(node.op).produces != "sketch":
                 continue
             node_record = record.nodes[node.id]
             if node_record.status != DONE or node_record.sw_name in (None, node.id, active):
@@ -386,7 +373,11 @@ class Runner:
         """Close a sketch the plan left open, then apply pending sketch names."""
         doc = self.session.active_doc()
         manager = pm(doc, "SketchManager", default=None)
-        if manager is not None and pm(manager, "ActiveSketch", default=None) is not None:
+        # A drawing always reports its sheet's sketch as active (verified on 2023), and
+        # exit_sketch is a part/assembly operation, so closing it failed every drawing
+        # plan in a project with WRONG_DOCUMENT_TYPE. Plan sketches live in models only.
+        is_model = self.session.doc_type(doc) in ("PART", "ASSEMBLY")
+        if is_model and manager is not None and pm(manager, "ActiveSketch", default=None) is not None:
             sketches.exit_sketch(self.session)
         if ir.execution.get("name_features", True):
             self._rename_closed_sketches(ir, record, doc)

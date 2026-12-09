@@ -49,6 +49,22 @@ DIRECTION_WORDS = {
 SIZE_WORDS = {"largest", "smallest"}
 FACE_TYPES = {"planar", "cylindrical"}
 EDGE_TYPES = {"straight", "circular"}
+BODY_TYPES = {"solid", "sheet"}
+
+#: Selector kinds. ``faces``/``edges`` resolve over solid bodies (the stable index
+#: space every existing tool uses); the others were added for surfaces, weldments
+#: and curves and resolve in their own spaces (see :mod:`solidworks_mcp.execution.resolve`).
+FACE_KINDS = frozenset({"faces", "any_faces"})
+EDGE_KINDS = frozenset({"edges", "any_edges", "segments"})
+KINDS = FACE_KINDS | EDGE_KINDS | {"bodies"}
+NOUNS = {
+    "faces": "face",
+    "any_faces": "face",
+    "edges": "edge",
+    "any_edges": "edge",
+    "segments": "sketch segment",
+    "bodies": "body",
+}
 
 #: Parallelism tolerance (1 - cos of the allowed angle, about 11 degrees).
 AXIS_TOLERANCE = 0.02
@@ -78,7 +94,15 @@ class Selector:
 
     @property
     def ambiguity_code(self) -> str:
-        return "FACE_SELECTION_AMBIGUOUS" if self.kind == "faces" else "EDGE_SELECTION_AMBIGUOUS"
+        if self.kind in FACE_KINDS:
+            return "FACE_SELECTION_AMBIGUOUS"
+        if self.kind == "bodies":
+            return "BODY_SELECTION_AMBIGUOUS"
+        return "EDGE_SELECTION_AMBIGUOUS"
+
+    @property
+    def noun(self) -> str:
+        return NOUNS.get(self.kind, self.kind.rstrip("s"))
 
 
 def resolve_axis(word: str, path: str) -> tuple[float, float, float]:
@@ -113,7 +137,12 @@ def build(kind: str, spec: dict, *, near=None, radius=None, path: str = "") -> S
             pick = next(name for name, vec in AXES.items() if vec == axis)
 
     entity_type = spec.get("type")
-    allowed_types = FACE_TYPES if kind == "faces" else EDGE_TYPES
+    if kind in FACE_KINDS:
+        allowed_types = FACE_TYPES
+    elif kind == "bodies":
+        allowed_types = BODY_TYPES
+    else:
+        allowed_types = EDGE_TYPES
     if entity_type is not None and entity_type not in allowed_types:
         raise DslError(
             "DSL_SELECTOR_INVALID",
@@ -122,8 +151,15 @@ def build(kind: str, spec: dict, *, near=None, radius=None, path: str = "") -> S
             path=f"{path}.type",
         )
 
-    axis_key = "normal" if kind == "faces" else "direction"
-    other_key = "direction" if kind == "faces" else "normal"
+    axis_key = "normal" if kind in FACE_KINDS else "direction"
+    other_key = "direction" if kind in FACE_KINDS else "normal"
+    if kind == "bodies" and (spec.get("normal") is not None or spec.get("direction") is not None):
+        raise DslError(
+            "DSL_SELECTOR_INVALID",
+            "normal/direction do not apply to bodies.",
+            hint="Pick bodies with of, near, type (solid|sheet), select or index.",
+            path=path,
+        )
     if spec.get(other_key) is not None:
         raise DslError(
             "DSL_SELECTOR_INVALID",
@@ -212,13 +248,15 @@ def _type_ok(selector: Selector, geometry: dict) -> bool:
         return bool(geometry.get("circle"))
     if selector.type == "straight":
         return not geometry.get("circle") and bool(geometry.get("start") and geometry.get("end"))
+    if selector.type in BODY_TYPES:
+        return geometry.get("body_type") == selector.type
     return True
 
 
 def _axis_ok(selector: Selector, geometry: dict) -> bool:
     if selector.axis is None:
         return True
-    if selector.kind == "faces":
+    if selector.kind in FACE_KINDS:
         normal = geometry.get("normal")
         if not normal:
             return False
@@ -239,7 +277,13 @@ def _radius_ok(selector: Selector, geometry: dict) -> bool:
 def _extreme_along(selector: Selector, candidates: list[tuple[int, dict]]) -> list[tuple[int, dict]]:
     """Faces facing ``pick`` at the outermost level, or edges lying entirely on that level."""
     axis = AXES[selector.pick]
-    if selector.kind == "faces":
+    if selector.kind == "bodies":
+        scored = [(i, g, _dot(g["point"], axis)) for i, g in candidates if g.get("point")]
+        if not scored:
+            return []
+        level = max(score for *_, score in scored)
+        return [(i, g) for i, g, score in scored if level - score <= POSITION_TOLERANCE]
+    if selector.kind in FACE_KINDS:
         facing = [
             (i, g)
             for i, g in candidates
@@ -264,8 +308,12 @@ def _extreme_along(selector: Selector, candidates: list[tuple[int, dict]]) -> li
 
 
 def _by_size(selector: Selector, candidates: list[tuple[int, dict]]) -> list[tuple[int, dict]]:
-    key = "area" if selector.kind == "faces" else "length"
-    sized = [(i, g, g[key]) for i, g in candidates if g.get(key) is not None]
+    if selector.kind == "bodies":
+        sized = [(i, g, g.get("volume", g.get("area"))) for i, g in candidates]
+        sized = [(i, g, s) for i, g, s in sized if s is not None]
+    else:
+        key = "area" if selector.kind in FACE_KINDS else "length"
+        sized = [(i, g, g[key]) for i, g in candidates if g.get(key) is not None]
     if not sized:
         return []
     target = max(s for *_, s in sized) if selector.pick == "largest" else min(s for *_, s in sized)
@@ -298,6 +346,9 @@ def _summary(index: int, geometry: dict) -> dict:
     return item
 
 
+_ANALYSIS = {"any_faces": "faces", "any_edges": "edges"}
+
+
 def match(selector: Selector, candidates: list[tuple[int, dict]], *, label: str = "") -> list[int]:
     """Stable indices the selector picks from ``candidates``.
 
@@ -316,7 +367,7 @@ def match(selector: Selector, candidates: list[tuple[int, dict]], *, label: str 
         if known and selector.index not in known:
             raise DslError(
                 "SELECTOR_NO_MATCH",
-                f"{label}: there is no {selector.kind[:-1]} with index {selector.index}.",
+                f"{label}: there is no {selector.noun} with index {selector.index}.",
                 hint=f"Valid indices run 0..{max(known)}; analyze_model lists them.",
             )
         return [selector.index]
@@ -330,12 +381,13 @@ def match(selector: Selector, candidates: list[tuple[int, dict]], *, label: str 
     if selector.near is not None:
         pool = _nearest(selector, pool)
 
-    noun = selector.kind[:-1]
+    noun = selector.noun
     if not pool:
         raise DslError(
             "SELECTOR_NO_MATCH",
             f"{label}: no {noun} matches {selector.to_dict()}.",
-            hint=f"Check the selector against analyze_model(analysis_type='{selector.kind}'), "
+            hint="Check the selector against analyze_model(analysis_type="
+            f"'{_ANALYSIS.get(selector.kind, selector.kind)}'), "
             "or loosen it (drop type/radius, or use count: all).",
             details={"candidates_considered": len(candidates)},
         )

@@ -25,7 +25,10 @@ def plan(ir: PlanIR) -> PlanIR:
 
     for node in ir.nodes:
         prefix = join_path("features", node.position)
-        selector_refs = {sel.of for sel in node.selectors.values() if sel.of}
+        selector_refs: dict[str, set[str]] = {}
+        for sel in node.selectors.values():
+            if sel.of:
+                selector_refs.setdefault(sel.of, set()).add(sel.kind)
         spec = registry.get(node.op)
         typed_refs = spec.refs(node.args) if spec.refs is not None else {}
         for dep in node.deps:
@@ -55,12 +58,24 @@ def plan(ir: PlanIR) -> PlanIR:
                         path=prefix,
                     )
                 )
-            if dep in selector_refs and produced != "feature":
+            kinds = selector_refs.get(dep, set())
+            if "segments" in kinds and produced != "sketch":
+                problems.append(
+                    DslError(
+                        "DSL_REFERENCE_KIND",
+                        f"'{node.id}' selects sketch segments of '{dep}', which is a {target.op}, "
+                        "not a sketch.",
+                        hint="Point a segments selector's 'of' at a sketch or sketch3d id.",
+                        path=prefix,
+                    )
+                )
+            if kinds - {"segments"} and produced != "feature":
                 problems.append(
                     DslError(
                         "DSL_REFERENCE_KIND",
                         f"'{node.id}' selects geometry of '{dep}', which is a sketch and has no faces.",
-                        hint="Point 'of' at the solid feature built from that sketch.",
+                        hint="Point 'of' at the solid feature built from that sketch "
+                        "(or use a segments selector for sketch segments).",
                         path=prefix,
                     )
                 )
