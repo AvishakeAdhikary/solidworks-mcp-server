@@ -35,6 +35,11 @@ EXAMPLES: dict[str, str] = {
     "{of: Housing_1, kind: face, index: 6}]}",
     "hole": "{id: Mount_Hole, op: hole, on: {of: Base_Plate, select: front}, at: [10, 10, 10], diameter: 6, "
     "through_all: true}",
+    "hole_wizard": "{id: Mount_Holes, op: hole_wizard, type: counterbore, on: {of: Base_Plate, select: front}, "
+    "at: [[10, 10, 10], [70, 10, 10]], standard: ISO, fastener: SocketHeadCap, size: M6, end: through_all}",
+    "advanced_hole": "{id: Pin_Hole, op: advanced_hole, on: {of: Base_Plate, select: front}, at: [[40, 30, 10]], "
+    "near: [{type: counterbore, standard: ISO, fastener: SocketHeadCap, size: M6}, "
+    "{type: straight, size: M6, end: through_all}]}",
     "pattern": "{id: Hole_Row, op: pattern, type: linear, features: [Mount_Hole], count: 4, spacing: 20, direction: X}",
     "plane": "{id: Offset_Plane, op: plane, base: top, offset: 25}",
     "axis": "{id: Center_Axis, op: axis, between: [front, right]}",
@@ -83,6 +88,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "appearance",
         "body_as_part",
     ),
+    "holes": ("hole_wizard", "advanced_hole"),
     "reference": ("plane", "axis", "point", "coordinate_system", "sketch3d"),
     "sheet_metal": ("base_flange", "edge_flange", "hem", "sheet_metal"),
     "assembly": ("component", "mate", "explode"),

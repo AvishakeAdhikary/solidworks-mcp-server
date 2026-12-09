@@ -1,5 +1,6 @@
 {
   "examples": {
+    "advanced_hole": "6c0a2dc581f97074",
     "annotate": "50c101cd9458b1cb",
     "appearance": "55e052185fe1699e",
     "axis": "91d3af4b12918cc4",
@@ -20,6 +21,7 @@
     "fillet": "b194f3b95a9ba359",
     "hem": "8b510623650ed752",
     "hole": "712af17db58c1574",
+    "hole_wizard": "377aeaf9a434b971",
     "loft": "f967b6be361f4fe2",
     "macro": "416a99d94942331a",
     "mate": "f5e72ca081c46c69",

@@ -303,6 +303,7 @@ class FakeSketch(FakeFeature):
     def __init__(self, name: str):
         super().__init__(name, "ProfileFeature")
         self.segments: list = []
+        self.points: list = []
 
     def GetSketchSegments(self):
         return tuple(self.segments) if self.segments else None
@@ -718,6 +719,203 @@ class FakeApp(FakeComObject):
 
     def SetUserPreferenceToggle(self, pref, value):
         return None
+
+
+# ---------------------------------------------------------------------------
+# Hole Wizard / Advanced Hole
+# ---------------------------------------------------------------------------
+
+
+class FakeSketchPoint(FakeComObject):
+    """``ISketchPoint``: ``SetCoords`` returns False unless the sketch is open (2023)."""
+
+    def __init__(self, doc, x, y):
+        super().__init__()
+        self._doc = doc
+        self.X, self.Y = x, y
+
+    def SetCoords(self, x, y, z):
+        if not getattr(self._doc, "editing", False):
+            return False
+        self.X, self.Y = x, y
+        return True
+
+
+class FakeHoleData(FakeDefinition):
+    """``IWizardHoleFeatureData2`` as 2023 behaves: ``InitializeHole`` loads defaults, the
+    thread properties cannot be written before the feature exists (``AttributeError``)."""
+
+    LOCKED_BEFORE_CREATE = frozenset(
+        {"ThreadDiameter", "ThreadDepth", "ThreadEndCondition", "ReverseDirection"}
+    )
+    TAP_TYPES = {4: 31, 3: 37}
+    TYPES = {0: 10, 1: 44, 2: 22}
+
+    def __init__(self):
+        super().__init__("HoleWzd")
+        object.__setattr__(self, "created", False)
+        object.__setattr__(self, "initialized", None)
+        object.__setattr__(self, "Type", 25)
+
+    def __setattr__(self, name, value):
+        if name in self.LOCKED_BEFORE_CREATE and not self.created:
+            raise AttributeError(f"Property '<unknown>.{name}' can not be set.")
+        object.__setattr__(self, name, value)
+
+    def InitializeHole(self, hole_type, standard, fastener, size, end):
+        self.initialized = (hole_type, standard, fastener, size, end)
+        self.Type = self.TAP_TYPES.get(hole_type) or self.TYPES.get(hole_type, 25)
+        self.EndCondition = end
+        self.FastenerSize = size
+        if hole_type == 4:
+            self.TapDrillDiameter = 0.005
+            self.TapDrillDepth = 0.1
+        else:
+            self.HoleDiameter = 0.0066
+            self.HoleDepth = 0.1
+        if hole_type == 0:
+            self.CounterBoreDiameter, self.CounterBoreDepth = 0.011, 0.0064
+        if hole_type == 1:
+            self.CounterSinkDiameter, self.CounterSinkAngle = 0.0126, 90.0
+        return None
+
+    def mark_created(self):
+        object.__setattr__(self, "created", True)
+        if self.Type in (31, 33):
+            object.__setattr__(self, "ThreadDiameter", 0.006)
+
+
+class FakeHoleWizard:
+    """Installs Hole Wizard and Advanced Hole creation on a part.
+
+    The hole feature has the sub-features of 2023: the position sketch first (one point, the
+    pick snapped a little off its target) and the profile sketch second. Tests read
+    ``wizard.features``, ``wizard.data`` and the position points.
+    """
+
+    def __init__(self, doc: FakeDoc, *, snap=(0.0003, -0.0002), top=0.01):
+        from .geometry import FakeBody  # noqa: F401 - documents the dependency
+
+        self.doc = doc
+        self.snap = snap
+        self.top = top
+        self.features: list[FakeFeature] = []
+        self.data: list[FakeHoleData] = []
+        self.refuse_sizes: set[str] = set()
+        self.advanced_results: tuple = (0, 0)
+        self.advanced_creates = True
+        self.advanced_calls: list[tuple] = []
+        self.wizard5_calls: list[tuple] = []
+        doc.editing = False
+        doc.handle("EditSketch", self._edit_sketch)
+        doc.SketchManager.handle("InsertSketch", self._insert_sketch)
+        doc.SketchManager.handle("CreatePoint", self._create_point)
+        doc.Extension.handle("SelectByID2", self._select_by_id)
+        doc.Extension.handle("CreateAdvancedHoleElementData", self._element)
+        doc.FeatureManager.definitions[25] = None
+        doc.FeatureManager.handle("CreateDefinition", self._create_definition)
+        doc.FeatureManager.handle("CreateFeature", self._create_feature)
+        doc.FeatureManager.handle("HoleWizard5", self._hole_wizard5)
+        doc.FeatureManager.handle("AdvancedHole2", self._advanced_hole2)
+        self.elements: list[FakeDefinition] = []
+        self._active: FakeSketch | None = None
+
+    # -- selection and sketches -------------------------------------------
+
+    def _select_by_id(self, name, kind, x, y, z, append, mark, callout, option):
+        for body in self.doc.bodies:
+            for face in body.faces:
+                x0, y0, z0, x1, y1, z1 = face.box
+                eps = 1e-6
+                if x0 - eps <= x <= x1 + eps and y0 - eps <= y <= y1 + eps and z0 - eps <= z <= z1 + eps:
+                    self.doc._select(face, append, mark)
+                    return True
+        return False
+
+    def _edit_sketch(self):
+        self.doc.editing = True
+        selected = [item for item, _mark in self.doc.SelectionManager.items]
+        self._active = selected[0] if selected and isinstance(selected[0], FakeSketch) else None
+
+    def _insert_sketch(self, update):
+        self.doc.editing = False
+        self._active = None
+
+    def _create_point(self, x, y, z):
+        sketch = self._active
+        if sketch is None:
+            return None
+        point = FakeSketchPoint(self.doc, x, y)
+        sketch.points.append(point)
+        return point
+
+    # -- hole features -----------------------------------------------------
+
+    def _create_definition(self, feature_id):
+        return FakeHoleData() if feature_id == 25 else None
+
+    def _hole_feature(self, data: FakeHoleData, name: str) -> FakeFeature:
+        feature = self.doc.new_feature(name, "HoleWzd")
+        feature.definition = data
+        position = feature.add_sub_feature(FakeSketch("Sketch-position"))
+        profile = feature.add_sub_feature(FakeSketch("Sketch-profile"))
+        for sketch, count_ in ((position, 1), (profile, 9)):
+            sketch.specific = sketch
+            sketch.points = [
+                FakeSketchPoint(self.doc, self.snap[0] if i == 0 else 0.0, self.snap[1] if i == 0 else 0.0)
+                for i in range(count_)
+            ]
+            sketch.handle("GetSketchPoints2", lambda s=sketch: tuple(s.points))
+            sketch.ModelToSketchTransform = FakeTransform(
+                (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, self.top, 1, 0, 0, 0)
+            )
+        # the position sketch starts at the pick, which the selected face gave
+        picked = [item for item, _mark in self.doc.SelectionManager.items]
+        if picked and hasattr(picked[0], "box"):
+            x0, y0, _z0, x1, y1, _z1 = picked[0].box
+            position.points[0].X = (x0 + x1) / 2 + self.snap[0]
+            position.points[0].Y = (y0 + y1) / 2 + self.snap[1]
+        data.mark_created()
+        if data.Type == 31 and not getattr(data, "ThreadDepth", 0):
+            feature.error_code, feature.is_warning = 51, True
+
+        def modify(definition, top_doc, component, feature=feature):
+            definition.accessed = False
+            if getattr(definition, "ThreadDepth", 0):
+                feature.error_code, feature.is_warning = 0, False
+            return True
+
+        feature.handle("ModifyDefinition", modify)
+        self.features.append(feature)
+        self.data.append(data)
+        return feature
+
+    def _create_feature(self, data):
+        if str(getattr(data, "FastenerSize", "")) in self.refuse_sizes:
+            return None
+        return self._hole_feature(data, "Hole Wizard")
+
+    def _hole_wizard5(self, *args):
+        self.wizard5_calls.append(args)
+        data = FakeHoleData()
+        data.InitializeHole(args[0], args[1], args[2], args[3], args[4])
+        data.Length = args[7]
+        data.HoleDiameter, data.HoleDepth = args[5], args[6]
+        return self._hole_feature(data, "Hole Wizard Slot")
+
+    # -- advanced hole -----------------------------------------------------
+
+    def _element(self, kind):
+        element = FakeDefinition("AdvancedHoleElement", ElementType=kind, Orientation=0)
+        self.elements.append(element)
+        return element
+
+    def _advanced_hole2(self, near, far, baseline, custom, tip, results):
+        self.advanced_calls.append((near, far, baseline, custom, tip))
+        set_out(results, self.advanced_results)
+        if not self.advanced_creates:
+            return None
+        return self._hole_feature(FakeHoleData(), "Advanced Hole")
 
 
 def make_session(doc: FakeDoc | None = None, app: FakeApp | None = None, **config):

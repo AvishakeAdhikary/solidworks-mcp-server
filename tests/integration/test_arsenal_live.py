@@ -117,3 +117,163 @@ def test_reference_geometry_and_3d_sketch(server):
         assert sketch["segment_count"] >= 7
     finally:
         server.close_document(save=False)
+
+
+# ---------------------------------------------------------------------------
+# Hole Wizard and Advanced Hole
+# ---------------------------------------------------------------------------
+
+HOLE_PLATE = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - id: Plate_Sketch
+    op: sketch
+    plane: front
+    entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]
+  - {id: Plate, op: extrude, profile: Plate_Sketch, depth: 8}
+"""
+
+
+def _cylinder_radii(server) -> list[float]:
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = server.SESSION.active_doc()
+        radii = []
+        for face in selection.flatten_faces(doc):
+            geometry = selection.face_geometry(face)
+            if geometry.get("cylindrical"):
+                radii.append(round(geometry["radius"], 5))
+        return sorted(radii)
+
+    return server.SESSION.com.call(read)
+
+
+def test_hole_wizard_ops_through_a_plan(server):
+    plan = (
+        HOLE_PLATE
+        + """
+  - id: Mount_Holes
+    op: hole_wizard
+    type: counterbore
+    on: {of: Plate, select: front}
+    at: [[10, 10, 8], [40, 30, 8], [70, 50, 8]]
+    standard: ISO
+    fastener: SocketHeadCap
+    size: M6
+    end: through_all
+  - id: Thread_Hole
+    op: hole_wizard
+    type: tap
+    on: {of: Plate, select: front}
+    at: [[10, 50, 8]]
+    size: M6
+    end: blind
+    depth: 6
+  - id: Slot
+    op: hole_wizard
+    type: hole_slot
+    on: {of: Plate, select: front}
+    at: [[60, 15, 8]]
+    size: M6
+    end: through_all
+    slot_length: 12
+"""
+    )
+    data = call(server.execute_cad_plan, plan=plan)
+    data = data.get("data", data)
+    try:
+        assert data["status"] == "done", data
+        tree = _tree(server)
+        for name in ("Mount_Holes", "Thread_Hole", "Slot"):
+            assert tree.get(name) == "HoleWzd", (name, tree)
+        radii = _cylinder_radii(server)
+        # 3 counterbores (2 faces each), a tap (drill + thread), a slot (2 ends)
+        assert radii.count(3.3e-3) == 3 + 2
+        assert radii.count(5.5e-3) == 3
+        assert 2.5e-3 in radii
+        assert 3.0e-3 in radii
+    finally:
+        server.close_document(save=False)
+
+
+def _top_face(session) -> int:
+    """Index of the plate's +Z face (the indexes shift after each hole feature)."""
+    from solidworks_mcp.com import selection
+
+    def find():
+        for index, face in enumerate(selection.flatten_faces(session.active_doc())):
+            geometry = selection.face_geometry(face)
+            if abs(geometry["point"][2] - 0.008) < 1e-6 and geometry.get("planar"):
+                return index
+        raise AssertionError("no top face")
+
+    return session.com.call(find)
+
+
+def test_hole_wizard_op_function_places_positions_exactly(server):
+    from solidworks_mcp.ops import holes
+
+    call(server.execute_cad_plan, plan=HOLE_PLATE)
+    session = server.SESSION
+    try:
+        positions = [[20, 15, 8], [40, 30, 8], [60, 45, 8]]
+        result = session.com.call(
+            holes.create_hole_wizard,
+            session,
+            "counterbore",
+            _top_face(session),
+            positions,
+            size="M8",
+            end="through_all",
+            unit="mm",
+        )
+        assert result["holes"] == 3
+        assert result["positions_exact"] is True
+        for got, want in zip(result["positions"], positions, strict=True):
+            assert got == pytest.approx(want, abs=1e-6)
+        assert result["dimensions"]["cbore_diameter"] == pytest.approx(15.0)
+        assert result["warnings"] == []
+        # a tap would be cut at 50.8 mm without the second pass through ModifyDefinition
+        tap = session.com.call(
+            holes.create_hole_wizard,
+            session,
+            "tap",
+            _top_face(session),
+            [[40, 10, 8]],
+            size="M6",
+            end="blind",
+            depth=6,
+            options={"thread_depth": 4},
+            unit="mm",
+        )
+        assert tap["warnings"] == []
+        assert tap["dimensions"]["thread_depth"] == pytest.approx(4.0)
+        assert 25.4e-3 not in _cylinder_radii(server)
+    finally:
+        server.close_document(save=False)
+
+
+def test_advanced_hole_through_a_plan(server):
+    plan = (
+        HOLE_PLATE
+        + """
+  - id: Pin_Hole
+    op: advanced_hole
+    on: {of: Plate, select: front}
+    at: [[40, 30, 8]]
+    near: [{type: counterbore, standard: ISO, fastener: SocketHeadCap, size: M6}]
+    far: [{type: straight, size: M6, end: through_all}]
+"""
+    )
+    payload = json.loads(server.execute_cad_plan(plan=plan))
+    try:
+        data = payload.get("data", payload)
+        if data.get("status") != "done" and "ADVANCED_HOLE_FAILED" in json.dumps(data):
+            pytest.skip("this SolidWorks edition accepts the elements but creates no Advanced Hole feature")
+        assert data["status"] == "done", data
+        assert _tree(server).get("Pin_Hole") is not None
+    finally:
+        server.close_document(save=False)

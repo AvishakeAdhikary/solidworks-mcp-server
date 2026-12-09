@@ -53,6 +53,8 @@ TARGETS = frozenset(
         # The arsenal extension.
         "refgeom.create",
         "sketch3d.create_sketch3d",
+        "holes.create_hole_wizard",
+        "holes.create_advanced_hole",
     }
 )
 

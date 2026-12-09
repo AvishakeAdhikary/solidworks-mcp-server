@@ -6,7 +6,7 @@ operation onto the STA COM thread, wrap the outcome in the standard envelope. Th
 ``@tool`` decorator does the marshalling and error handling so each tool body stays
 about the SolidWorks work.
 
-Tool inventory (54 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
+Tool inventory (55 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
 into one batch ``add_sketch_entities``, six drawing tools into two, and separate
 extrude/cut/revolve/sweep/loft tools into one ``extrude_feature``). The tests list
 every name (``tests/test_tool_surface.py``); ``docs/tools.md`` is generated:
@@ -30,6 +30,7 @@ Assemblies              ``insert_component``, ``add_mate``, ``analyze_assembly``
                         ``save_body_as_part``, ``exploded_view``
 Analysis                ``analyze_model``, ``analyze_drawing``, ``get_selection``,
                         ``compare_documents``
+Catalogs                ``browse_hole_wizard``
 Rendering               ``appearance``, ``scene``, ``decal``, ``render``
 Add-ins                 ``add_addin``, ``remove_addin``
 Scripting               ``execute_python``, ``run_macro``
@@ -69,6 +70,7 @@ from .ops import (
     drawings,
     exploded,
     features,
+    hole_catalog,
     rendering,
     scripting,
     sheetmetal,
@@ -2407,6 +2409,47 @@ def describe_cad_ops(ops: Any = None) -> str:
         return R.from_exception("describe_cad_ops", exc)
     message = f"{len(data['ops'])} op(s) described." if names else "All CAD plan ops, by group."
     return R.ok("describe_cad_ops", message, data)
+
+
+@mcp.tool()
+def browse_hole_wizard(
+    hole_type: str | None = None,
+    standard: str | None = None,
+    fastener_type: str | None = None,
+    limit: int = 300,
+) -> str:
+    """List what the ``hole_wizard`` and ``advanced_hole`` plan ops accept: standards, fastener types, sizes.
+
+    Read-only; SolidWorks need not be running (sizes come from the Hole Wizard / Toolbox
+    database, ``swbrowser.sldedb``; when SolidWorks is connected its Toolbox location
+    setting decides where). With no arguments, returns the hole types, end conditions,
+    fits and standards. With ``standard``, adds that standard's fastener types (narrowed
+    to ``hole_type`` when given). With ``standard`` and ``fastener_type``, adds the sizes
+    (with diameters, pitches, counterbore dimensions, ...) and a ready-to-paste
+    ``hole_wizard`` snippet. Callable inside ``run_batch``.
+
+    Args:
+        hole_type: counterbore, countersink, hole, pipe_tap, tap, legacy, or a ``*_slot`` variant.
+        standard: A Hole Wizard standard, e.g. ``ISO``, ``AnsiMetric``, ``AnsiInch``, ``DIN``.
+        fastener_type: A fastener type of that standard, e.g. ``SocketHeadCap``, ``TappedHole``,
+            ``ScrewClearances`` (case and spaces ignored). Needs ``standard``.
+        limit: Most sizes to return (default 300).
+    """
+    try:
+        args = (hole_type, standard, fastener_type)
+        if SESSION.app is None:
+            data = hole_catalog.browse(None, *args, limit=limit)
+        else:
+            data = SESSION.com.call(hole_catalog.browse, SESSION, *args, limit=limit, timeout=30.0)
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("browse_hole_wizard", exc)
+    if "sizes" in data:
+        message = f"{len(data['sizes'])} size(s) for {data['standard']} {data.get('fastener')}."
+    elif "fasteners" in data:
+        message = f"{len(data['fasteners'])} fastener type(s) for {data['standard']}."
+    else:
+        message = "Hole Wizard hole types and standards."
+    return R.ok("browse_hole_wizard", message, data)
 
 
 #: Tools run_batch will not dispatch: itself (no nesting).

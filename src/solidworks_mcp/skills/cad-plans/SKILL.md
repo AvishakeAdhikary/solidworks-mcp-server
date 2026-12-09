@@ -58,6 +58,9 @@ verification: {rebuild: true, expect: {bodies: 1}}
   configuration, material, appearance, body_as_part, base_flange, edge_flange, hem,
   sheet_metal, component, mate, explode, view, annotate, properties, save, export,
   render, scene, decal, macro. Each one's fields: `describe_cad_ops`.
+* Standard holes (counterbore, countersink, tapped, slots; several positions): `hole_wizard` and
+  `advanced_hole`. `browse_hole_wizard` lists standards, fastener types and sizes (also in
+  `run_batch`); `references/hole-ops.md` has the fields.
 
 ## A project (several documents, one call)
 

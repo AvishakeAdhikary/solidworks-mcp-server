@@ -187,6 +187,7 @@ NEW_TOOLS = {
     "run_batch",
     "manage_memory",
     "get_skill",
+    "browse_hole_wizard",
 }
 
 

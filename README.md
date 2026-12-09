@@ -19,7 +19,7 @@ The original tools are **directly verified, tool by tool, against a live SolidWo
 install**. Every other supported year runs on the same code path and is checked
 automatically at connect time (see [Version support](#version-support)).
 
-54 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
+55 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
 
 * a validated YAML **CAD plan language** with 37 ops that builds a whole part, or a whole
   **project** of parts, assemblies and drawings, in **one call**. It has loops
@@ -448,6 +448,7 @@ See [docs/sheet-metal.md](docs/sheet-metal.md).
 | `execute_cad_plan` | Build a plan or a whole project in one call: checkpoints, partial-failure reporting, resume, verification. |
 | `describe_cad_ops` | Fields, types, units, defaults and an example for any of the 37 ops. Offline. |
 | `run_batch` | Run any chain of tool calls in one round trip; `$ref` passes results along. |
+| `browse_hole_wizard` | Hole Wizard standards, fastener types and sizes (from the Toolbox database) with a ready-to-paste `hole_wizard` snippet. Offline; works inside `run_batch`. |
 
 ### Memory and skills
 | Tool | Purpose |

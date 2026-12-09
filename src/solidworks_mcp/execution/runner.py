@@ -33,6 +33,7 @@ from ..ops import (
     drawings,
     exploded,
     features,
+    holes,
     refgeom,
     rendering,
     scripting,
@@ -84,6 +85,8 @@ TARGETS: dict[str, Callable[..., dict]] = {
     # The arsenal extension.
     "refgeom.create": refgeom.create,
     "sketch3d.create_sketch3d": sketch3d.create_sketch3d,
+    "holes.create_hole_wizard": holes.create_hole_wizard,
+    "holes.create_advanced_hole": holes.create_advanced_hole,
 }
 
 
