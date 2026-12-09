@@ -68,6 +68,16 @@ EXAMPLES: dict[str, str] = {
     "sheet": "{id: Sheet_Setup, op: sheet, size: A3, scale: [1, 2], projection: first}",
     "table": "{id: Parts_List, op: table, type: bom, view: Front_View, bom_kind: parts_only, "
     "anchor: top_right}",
+    "structural_member": "{id: Frame_Members, op: structural_member, standard: iso, profile_type: 'square tube', "
+    "size: '40 x 40 x 4', groups: [{segments: {of: Frame_Path, count: all}, corner_treatment: end_miter}]}",
+    "weldment_trim": "{id: Trim_Posts, op: weldment_trim, type: end_trim, bodies: {of: Frame_Members, count: all}, "
+    "boundary: {bodies: {of: Frame_Members, select: largest}}}",
+    "end_cap": "{id: Post_Caps, op: end_cap, faces: {of: Frame_Members, select: top, count: all}, thickness: 3, "
+    "direction: outward, offset: 2}",
+    "gusset": "{id: Corner_Gusset, op: gusset, faces: [{of: Frame_Members, select: top, near: [0, 0, 0]}, "
+    "{of: Frame_Members, select: front, near: [0, 0, 0]}], profile: triangular, d1: 40, d2: 40, thickness: 5}",
+    "weld_bead": "{id: Corner_Weld, op: weld_bead, faces: {of: Frame_Members, select: top}, "
+    "second_faces: {of: Corner_Gusset, select: front}, size: 4, sides: both}",
 }
 
 GROUPS: dict[str, tuple[str, ...]] = {
@@ -92,6 +102,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "body_as_part",
     ),
     "holes": ("hole_wizard", "advanced_hole"),
+    "weldment": ("structural_member", "weldment_trim", "end_cap", "gusset", "weld_bead"),
     "reference": ("plane", "axis", "point", "coordinate_system", "sketch3d"),
     "sheet_metal": ("base_flange", "edge_flange", "hem", "sheet_metal"),
     "assembly": ("component", "mate", "explode"),

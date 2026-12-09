@@ -27,6 +27,12 @@ def _hole_option_keys() -> list[str]:
     return list(OPTION_KEYS)
 
 
+def _corner_treatments() -> tuple[str, ...]:
+    from solidworks_mcp.ops.weldments import CORNER_TREATMENTS
+
+    return CORNER_TREATMENTS
+
+
 #: reference file -> (title, intro, registry groups)
 FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "part-ops.md": (
@@ -56,6 +62,21 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         + ". An `advanced_hole` element is `{type, size, standard?, fastener?, diameter?, depth?, end?, "
         "angle?, fit?, thread_class?, custom?}`; `custom` takes the same kind of overrides as `options`.",
         ("holes",),
+    ),
+    "weldment-ops.md": (
+        "Weldment ops",
+        "Frames from sketch paths: `structural_member` sweeps a weldment profile along groups of "
+        "`sketch` / `sketch3d` segments with mitre or butt corner treatments, `weldment_trim` trims "
+        "members where they meet, `end_cap` closes member ends, `gusset` stiffens a corner and "
+        "`weld_bead` welds two face sets or edges. The Weldment feature is inserted for you. Call "
+        "`browse_weldment_profiles` first (or inside `run_batch`) for the `standard`, `profile_type` "
+        "and `size` words. A structural member's `groups` each carry their own `segments` selector "
+        "(`of` = the sketch id; without `count` it takes every segment), plus `corner_treatment` "
+        "(" + ", ".join(f"`{w}`" for w in _corner_treatments()) + "), `gap`, `rotation`, `mirror` "
+        "and `merge_miter` (mitre only). A `gusset` joins two faces: a list of two selectors, or one "
+        "selector with `count: 2`. Lengths are plan units, angles degrees. Selecting members: "
+        "`bodies: {of: Frame_Members, count: all}`.",
+        ("weldment",),
     ),
     "sheet-metal-ops.md": (
         "Sheet-metal ops",

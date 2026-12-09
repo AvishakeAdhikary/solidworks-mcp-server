@@ -15,10 +15,12 @@
     "dimension": "5f86b4c8ef9b871b",
     "edge_flange": "10db57396a0ea69d",
     "edit": "dc6225740a228771",
+    "end_cap": "799ae17e6ba8c59c",
     "explode": "c149cbc1e94f83a6",
     "export": "63d358478d71f6fd",
     "extrude": "0c07332b4ef1390c",
     "fillet": "b194f3b95a9ba359",
+    "gusset": "2ad6ae2bc0c5ea7a",
     "hem": "8b510623650ed752",
     "hole": "712af17db58c1574",
     "hole_wizard": "377aeaf9a434b971",
@@ -40,9 +42,12 @@
     "shell": "30b9f0337b4ea289",
     "sketch": "562b45f9d77c6c97",
     "sketch3d": "3a16e07b4c441c76",
+    "structural_member": "8e0d425cd8bc847c",
     "sweep": "019e7cfd24881938",
     "table": "9dad9a8c6858d209",
-    "view": "9f3f00f9df62e23c"
+    "view": "9f3f00f9df62e23c",
+    "weld_bead": "6243319eaa275473",
+    "weldment_trim": "e74fd4036a8c1454"
   },
   "plans": {
     "examples/bracket.yaml": "9c9e052c6e06e98f",

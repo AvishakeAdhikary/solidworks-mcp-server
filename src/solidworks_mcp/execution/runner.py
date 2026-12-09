@@ -42,6 +42,7 @@ from ..ops import (
     sketch3d,
     sketches,
     tables,
+    weldments,
 )
 from ..util.result import ToolError
 from . import reconcile, resolve, verifier
@@ -91,6 +92,11 @@ TARGETS: dict[str, Callable[..., dict]] = {
     "holes.create_advanced_hole": holes.create_advanced_hole,
     "sheets.setup_sheet": sheets.setup_sheet,
     "tables.insert_table": tables.insert_table,
+    "weldments.create_structural_member": weldments.create_structural_member,
+    "weldments.trim_extend": weldments.trim_extend,
+    "weldments.end_cap": weldments.end_cap,
+    "weldments.gusset": weldments.gusset,
+    "weldments.weld_bead": weldments.weld_bead,
 }
 
 

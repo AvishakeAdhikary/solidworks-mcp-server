@@ -545,3 +545,219 @@ def test_weld_and_punch_tables_fail_clearly_without_welds_or_punches(server, tmp
         assert _table_texts(session) == []  # the header-only weld table was removed again
     finally:
         server.close_document(save=False, close_all=True)
+
+
+# ---------------------------------------------------------------------------
+# Weldments (ops called directly; the DSL ops are wired separately)
+# ---------------------------------------------------------------------------
+
+
+def _run(session, func, *args, **kwargs):
+    return session.com.call(func, session, *args, **kwargs)
+
+
+def _new_part(server):
+    call(server.close_document, save=False, close_all=True)
+    call(server.new_document, doc_type="part")
+    return server.SESSION
+
+
+def _frame_sketch(session, leg_top=500):
+    """A 500 x 300 mm rectangle at y = 500 mm (segments 0-3) and four legs (segments 4-7)."""
+    from solidworks_mcp.ops import sketch3d
+
+    top = [[0, 500, 0], [500, 500, 0], [500, 500, 300], [0, 500, 300]]
+    entities = [{"type": "polyline", "closed": True, "points": top}]
+    for x, z in ((0, 0), (500, 0), (500, 300), (0, 300)):
+        entities.append({"type": "line", "start": [x, 0, z], "end": [x, leg_top, z]})
+    return _run(session, sketch3d.create_sketch3d, entities, unit="mm")["sketch"]
+
+
+def _group(sketch, segments, **values):
+    base = dict.fromkeys(("corner_treatment", "gap", "rotation", "mirror", "merge_miter"))
+    return {"sketch": sketch, "segments": segments, **base, **values}
+
+
+def _frame_members(session, *, leg_top=500, top_corner="end_miter"):
+    from solidworks_mcp.ops import weldments
+
+    sketch = _frame_sketch(session, leg_top)
+    groups = [_group(sketch, [4, 5, 6, 7]), _group(sketch, [0, 1, 2, 3], corner_treatment=top_corner)]
+    return _run(
+        session,
+        weldments.create_structural_member,
+        groups,
+        standard="iso",
+        profile_type="square tube",
+        size="20 x 20 x 2",
+        unit="m",
+    )
+
+
+def _body_boxes(session):
+    """``(index, min, max)`` of every body, in the ``bodies`` selector's index space."""
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = session.active_doc()
+        out = []
+        for index, body in enumerate(selection.all_bodies(doc)):
+            box = selection.body_geometry(body)["box"]
+            out.append((index, box["min"], box["max"]))
+        return out
+
+    return session.com.call(read)
+
+
+def _faces_where(session, predicate):
+    """Face indices (``analyze_model`` numbering) whose geometry satisfies ``predicate``."""
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = session.active_doc()
+        found = []
+        for index, face in enumerate(selection.flatten_faces(doc)):
+            geometry = selection.face_geometry(face)
+            if geometry.get("normal") and predicate(geometry["normal"], geometry["point"]):
+                found.append(index)
+        return found
+
+    return session.com.call(read)
+
+
+def test_weldment_profile_catalog(server):
+    from solidworks_mcp.ops import weldments
+
+    session = server.SESSION
+    top = _run(session, weldments.profiles)
+    assert "iso" in top["standards"]
+    assert top["roots"]
+    iso = _run(session, weldments.profiles, "iso")
+    assert "square tube" in iso["profile_types"]
+    sizes = _run(session, weldments.profiles, "iso", "square tube")["sizes"]
+    names = [s["name"] for s in sizes]
+    assert "20 x 20 x 2" in names
+    # the sizes are the configurations of one .sldlfp file
+    assert sizes[0]["path"].endswith("square tube.sldlfp")
+    assert sizes[0]["configuration"] == sizes[0]["name"]
+
+
+def test_weldment_frame_members_trim_and_end_caps(server):
+    from solidworks_mcp.ops import weldments
+
+    session = _new_part(server)
+    try:
+        members = _frame_members(session, leg_top=480)
+        assert members["groups"] == 2
+        assert members["bodies"] == 8
+        assert _run(session, weldments.ensure_weldment) == {"feature": "Weldment", "created": False}
+        types = _tree(server)
+        assert types["Weldment"] == "WeldmentFeature"
+        assert members["feature"] in types
+
+        # The legs stop 10 mm below the top members. Body indices are re-read after each feature.
+        boxes = _body_boxes(session)
+        legs = [i for i, _lo, hi in boxes if hi[1] < 0.49]
+        top = [i for i, lo, _hi in boxes if lo[1] >= 0.49]
+        assert len(legs) == len(top) == 4
+        trim = _run(
+            session,
+            weldments.trim_extend,
+            "end_trim",
+            legs,
+            boundary_bodies=top,
+            allow_extension=True,
+            unit="m",
+        )
+        assert trim["trim_type"] == "end_trim"
+        boxes = _body_boxes(session)
+        assert sum(1 for _i, lo, hi in boxes if lo[1] < 0.001 and abs(hi[1] - 0.49) < 1e-4) == 4  # extended
+
+        # End caps on the four leg ends (planar faces at y = 0 facing down).
+        ends = _faces_where(session, lambda n, p: n[1] < -0.99 and abs(p[1]) < 1e-4)
+        assert len(ends) == 4
+        cap = _run(session, weldments.end_cap, ends, thickness=0.004, offset=0.002, unit="m")
+        assert cap["faces"] == ends
+        assert len(_body_boxes(session)) == 12
+        assert any("end cap" in name.lower() for name in _tree(server))
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_weldment_trim_miter_needs_a_boundary(server):
+    from solidworks_mcp.ops import weldments
+    from solidworks_mcp.util.result import ToolError
+
+    session = _new_part(server)
+    try:
+        _frame_members(session, leg_top=490, top_corner="none")
+        with pytest.raises(ToolError) as info:
+            _run(session, weldments.trim_extend, "end_miter", [0], unit="m")
+        assert info.value.code == "MISSING_PARAMETER"
+        # the miter against a member body works; the bodies change
+        boxes = _body_boxes(session)
+        leg = next(
+            i for i, lo, hi in boxes if lo[0] < 0.001 and hi[0] < 0.011 and lo[2] < 0.001 and hi[1] < 0.495
+        )
+        member = next(i for i, lo, hi in boxes if lo[1] >= 0.489 and hi[0] > 0.4 and hi[2] < 0.011)
+        _run(session, weldments.trim_extend, "end_miter", [leg], boundary_bodies=[member], unit="m")
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def _corner_faces(session):
+    """The +X face of the leg at the origin and the underside of the top member next to it."""
+    leg = _faces_where(
+        session, lambda n, p: n[0] > 0.99 and abs(p[0] - 0.01) < 1e-4 and abs(p[2]) < 0.011 and p[1] < 0.49
+    )
+    top = _faces_where(
+        session,
+        lambda n, p: n[1] < -0.99 and abs(p[1] - 0.49) < 1e-4 and 0.01 < p[0] < 0.49 and abs(p[2]) < 0.011,
+    )
+    return leg[0], top[0]
+
+
+def _skip_unavailable(error, what):
+    if error.code == "WELDMENT_FAILED":
+        pytest.skip(f"{what} returns no feature on this SolidWorks build: {error.message}")
+    raise error
+
+
+def test_weldment_gusset_between_two_members(server):
+    from solidworks_mcp.ops import weldments
+    from solidworks_mcp.util.result import ToolError
+
+    session = _new_part(server)
+    try:
+        _frame_members(session, leg_top=490, top_corner="none")
+        leg, top = _corner_faces(session)
+        before = len(_body_boxes(session))
+        try:
+            result = _run(session, weldments.gusset, [leg, top], d1=0.05, d2=0.05, thickness=0.005, unit="m")
+        except ToolError as error:
+            _skip_unavailable(error, "InsertGussetFeature3")
+        assert result["faces"] == [leg, top]
+        assert any("Gusset" in name for name in _tree(server))
+        assert len(_body_boxes(session)) >= before
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_weldment_weld_bead_between_two_members(server):
+    from solidworks_mcp.ops import weldments
+    from solidworks_mcp.util.result import ToolError
+
+    session = _new_part(server)
+    try:
+        _frame_members(session, leg_top=490, top_corner="none")
+        leg, top = _corner_faces(session)
+        try:
+            result = _run(session, weldments.weld_bead, faces=[leg], second_faces=[top], size=0.003, unit="m")
+        except ToolError as error:
+            _skip_unavailable(error, "InsertCosmeticWeldBead")
+        assert result["size"] == 0.003
+        assert result["feature"].startswith("Weld Bead")
+        assert result["api"].startswith("InsertCosmeticWeldBead")
+        assert "Weld Folder" in _tree(server)
+    finally:
+        call(server.close_document, save=False, close_all=True)

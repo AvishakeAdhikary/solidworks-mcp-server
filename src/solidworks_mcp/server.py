@@ -6,7 +6,7 @@ operation onto the STA COM thread, wrap the outcome in the standard envelope. Th
 ``@tool`` decorator does the marshalling and error handling so each tool body stays
 about the SolidWorks work.
 
-Tool inventory (56 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
+Tool inventory (57 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
 into one batch ``add_sketch_entities``, six drawing tools into two, and separate
 extrude/cut/revolve/sweep/loft tools into one ``extrude_feature``). The tests list
 every name (``tests/test_tool_surface.py``); ``docs/tools.md`` is generated:
@@ -30,7 +30,8 @@ Assemblies              ``insert_component``, ``add_mate``, ``analyze_assembly``
                         ``save_body_as_part``, ``exploded_view``
 Analysis                ``analyze_model``, ``analyze_drawing``, ``get_selection``,
                         ``compare_documents``
-Catalogs                ``browse_hole_wizard``, ``list_drawing_resources``
+Catalogs                ``browse_hole_wizard``, ``list_drawing_resources``,
+                        ``browse_weldment_profiles``
 Rendering               ``appearance``, ``scene``, ``decal``, ``render``
 Add-ins                 ``add_addin``, ``remove_addin``
 Scripting               ``execute_python``, ``run_macro``
@@ -76,6 +77,7 @@ from .ops import (
     sheetmetal,
     sheets,
     sketches,
+    weldments,
 )
 from .skills import (
     SkillsCatalogExtension,
@@ -2481,6 +2483,44 @@ def list_drawing_resources(kind: str | None = None) -> str:
         return R.from_exception("list_drawing_resources", exc)
     shown = [k for k in sheets.RESOURCE_KINDS if k in data]
     return R.ok("list_drawing_resources", f"Drawing resources: {', '.join(shown) or 'none'}.", data)
+
+
+@mcp.tool()
+def browse_weldment_profiles(standard: str | None = None, profile_type: str | None = None) -> str:
+    """List the weldment profiles the ``structural_member`` plan op accepts: standards, profile types, sizes.
+
+    Read-only; SolidWorks need not be running (the installation's default weldment-profile
+    folders are read then, and the result carries a ``note``). The folder layout is
+    ``<root>/<standard>/<profile type>/<size>.sldlfp``. With no arguments, returns the
+    profile roots and the standards. With ``standard``, adds its profile types (square tube,
+    pipe, c channel, ...). With ``standard`` and ``profile_type``, adds the sizes, each with
+    the ``.sldlfp`` path usable as ``profile_file``. Use the names exactly as listed in a
+    ``structural_member`` op. Callable inside ``run_batch``.
+
+    Args:
+        standard: A standard folder, e.g. ``iso``, ``ansi inch``.
+        profile_type: A profile type of that standard, e.g. ``square tube``. Needs ``standard``.
+    """
+    try:
+        if profile_type is not None and standard is None:
+            raise R.ToolError(
+                "INVALID_PARAMETER",
+                "profile_type needs standard.",
+                hint="Call browse_weldment_profiles() for the standards, then with standard=...",
+            )
+        if SESSION.app is None:
+            data = weldments.profiles(SESSION, standard, profile_type)
+        else:
+            data = SESSION.com.call(weldments.profiles, SESSION, standard, profile_type, timeout=30.0)
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("browse_weldment_profiles", exc)
+    if "sizes" in data:
+        message = f"{len(data['sizes'])} size(s) for {standard} / {profile_type}."
+    elif "profile_types" in data:
+        message = f"{len(data['profile_types'])} profile type(s) for {standard}."
+    else:
+        message = f"{len(data.get('standards', []))} weldment profile standard(s)."
+    return R.ok("browse_weldment_profiles", message, data)
 
 
 #: Tools run_batch will not dispatch: itself (no nesting).

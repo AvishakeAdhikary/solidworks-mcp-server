@@ -57,6 +57,11 @@ TARGETS = frozenset(
         "holes.create_advanced_hole",
         "sheets.setup_sheet",
         "tables.insert_table",
+        "weldments.create_structural_member",
+        "weldments.trim_extend",
+        "weldments.end_cap",
+        "weldments.gusset",
+        "weldments.weld_bead",
     }
 )
 

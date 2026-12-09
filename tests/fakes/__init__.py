@@ -22,6 +22,7 @@ from .sw import (
     FakeHoleWizard,
     FakeMate,
     FakePart,
+    FakeProfileFile,
     FakeSelectionManager,
     FakeSheet,
     FakeSketch,
@@ -32,6 +33,8 @@ from .sw import (
     FakeVariants,
     FakeVertexBody,
     FakeView,
+    FakeWeldments,
+    install_profile_library,
     make_session,
 )
 
@@ -64,8 +67,11 @@ __all__ = [
     "FakeSurface",
     "FakeVariant",
     "FakeVariants",
+    "FakeProfileFile",
     "FakeVertexBody",
     "FakeView",
+    "FakeWeldments",
     "box_body",
+    "install_profile_library",
     "make_session",
 ]

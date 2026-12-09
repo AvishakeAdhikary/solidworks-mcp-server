@@ -1277,3 +1277,239 @@ class FakeDrawingDoc(FakeDoc):
                 self.tables.remove(entity)
         self.SelectionManager.items.clear()
         return True
+
+
+# ---------------------------------------------------------------------------
+# Weldments
+# ---------------------------------------------------------------------------
+
+
+class FakeProfileFile(FakeComObject):
+    """A ``.sldlfp`` opened read-only: only its configurations (the sizes) are readable."""
+
+    def __init__(self, path: str, configurations):
+        super().__init__()
+        self.path = path
+        self.configurations = tuple(configurations)
+
+    def GetConfigurationNames(self):
+        return self.configurations
+
+    def GetTitle(self):
+        return path_title(self.path)
+
+
+def path_title(path: str) -> str:
+    return str(path).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+class FakeWeldments:
+    """Installs the weldment creation APIs of 2023 on a part's ``FeatureManager``.
+
+    Quirks kept from the live run: ``InsertStructuralWeldment5`` returns null for a
+    ``ConnectedSegmentsOption`` of 0 (1 and 2 work); ``InsertWeldmentTrimFeature2`` returns an
+    error feature (code 51) when the boundary is empty; the end cap takes its faces from the
+    selection and adds one cap body per face. Calls are recorded in ``*_calls`` lists and every
+    created feature in ``features``. Member, cap and gusset bodies are real boxes, so face and
+    body indices behave as on a live part.
+    """
+
+    def __init__(self, doc: FakeDoc, *, half: float = 0.01):
+        self.doc = doc
+        self.half = half
+        self.features: list[FakeFeature] = []
+        self.groups: list[FakeDefinition] = []
+        self.member_calls: list[tuple] = []
+        self.trim_calls: list[tuple] = []
+        self.end_cap_calls: list[tuple] = []
+        self.gusset_calls: list[tuple] = []
+        self.bead_calls: list[tuple] = []
+        self.weldment_calls = 0
+        self.refuse: set[str] = set()
+        manager = doc.FeatureManager
+        for name, func in (
+            ("InsertWeldmentFeature", self._insert_weldment),
+            ("CreateStructuralMemberGroup", self._create_group),
+            ("InsertStructuralWeldment5", self._members5),
+            ("InsertStructuralWeldment4", self._members4),
+            ("InsertWeldmentTrimFeature2", self._trim),
+            ("InsertEndCapFeature3", self._end_cap),
+            ("InsertGussetFeature3", self._gusset),
+            ("InsertCosmeticWeldBead2", self._weld_bead),
+            ("InsertCosmeticWeldBead", self._weld_bead_selected),
+        ):
+            manager.handle(name, func)
+        for sketch_call in ("InsertSketch", "Insert3DSketch"):
+            self._expose_sketches(doc.SketchManager, sketch_call)
+
+    @staticmethod
+    def _expose_sketches(manager, name: str) -> None:
+        original = getattr(type(manager), name).__get__(manager)
+
+        def insert(update, original=original, manager=manager):
+            before = manager.ActiveSketch
+            result = original(update)
+            sketch = manager.ActiveSketch
+            if sketch is not None and sketch is not before:
+                sketch.specific = sketch  # IFeature.GetSpecificFeature2 -> ISketch
+            return result
+
+        manager.handle(name, insert)
+
+    # -- bodies -----------------------------------------------------------
+
+    def _add_body(self, box, name: str):
+        from .geometry import box_body
+
+        body = box_body(*box)
+        body.Name = name
+        self.doc.set_bodies(*self.doc.bodies, body)
+        return body
+
+    def _feature(self, base: str, type_name: str, *, error: int = 0) -> FakeFeature:
+        feature = self.doc.new_feature(base, type_name)
+        feature.error_code = error
+        self.features.append(feature)
+        return feature
+
+    # -- features ---------------------------------------------------------
+
+    def _insert_weldment(self):
+        self.weldment_calls += 1
+        feature = self.doc.add_feature(FakeFeature("Weldment", "WeldmentFeature"))
+        self.features.append(feature)
+        return feature
+
+    def _create_group(self):
+        group = FakeDefinition(
+            "StructuralMemberGroup",
+            Segments=(),
+            ApplyCornerTreatment=False,
+            CornerTreatmentType=0,
+            GapWithinGroup=0.0,
+            GapForOtherGroups=0.0,
+            Angle=0.0,
+            MirrorProfile=False,
+            MirrorProfileAxis=1,
+            MiterMergeCondition=False,
+        )
+        group.handle("GetSegmentsCount", lambda: len(unwrap(group.Segments) or ()))
+        self.groups.append(group)
+        return group
+
+    def _members5(self, path, option, protrusion, groups, configuration):
+        self.member_calls.append((path, option, protrusion, unwrap(groups), configuration))
+        if "InsertStructuralWeldment5" in self.refuse or option not in (1, 2):
+            return None
+        return self._make_members(path, unwrap(groups), configuration)
+
+    def _members4(self, path, option, protrusion, groups):
+        self.member_calls.append((path, option, protrusion, unwrap(groups), None))
+        if "InsertStructuralWeldment4" in self.refuse or option not in (1, 2):
+            return None
+        return self._make_members(path, unwrap(groups), "")
+
+    def _make_members(self, path, groups, configuration):
+        stem = path_title(path).rsplit(".", 1)[0]
+        name = f"{stem} {configuration}(1)".replace(" (1)", "(1)")
+        feature = self.doc.add_feature(FakeFeature(name, "WeldMemberFeat"))
+        self.features.append(feature)
+        feature.definition = FakeDefinition(
+            "StructuralMemberFeatureData",
+            WeldmentProfilePath=path,
+            ConfigurationName=configuration,
+            TransferMaterial=False,
+            ConnectedSegmentsOption=1,
+        )
+        h = self.half
+        count_ = 0
+        for group in groups:
+            for segment in unwrap(group.Segments):
+                x0, y0, z0, x1, y1, z1 = (float(v) for v in segment.points[:6])
+                count_ += 1
+                self._add_body(
+                    (
+                        min(x0, x1) - h,
+                        min(y0, y1) - h,
+                        min(z0, z1) - h,
+                        max(x0, x1) + h,
+                        max(y0, y1) + h,
+                        max(z0, z1) + h,
+                    ),
+                    f"{feature.Name}[{count_}]",
+                )
+        return feature
+
+    def _trim(self, end_cond, options, gap, trimmed, boundary):
+        self.trim_calls.append((end_cond, options, gap, unwrap(trimmed), unwrap(boundary)))
+        if "InsertWeldmentTrimFeature2" in self.refuse:
+            return None
+        empty = not unwrap(boundary)
+        return self._feature("Trim/Extend", "WeldmentTrimExtend", error=51 if empty else 0)
+
+    def _end_cap(self, *args):
+        faces = [item for item, _mark in self.doc.SelectionManager.items]
+        self.end_cap_calls.append((args, faces))
+        if "InsertEndCapFeature3" in self.refuse or not faces:
+            return None
+        feature = self._feature("End Cap", "EndCap")
+        depth = args[0]
+        for index, face in enumerate(faces):
+            x0, y0, z0, x1, y1, z1 = face.box
+            n = face.Normal
+            sign = 1.0 if args[9] != 2 else -1.0
+            lo = [x0, y0, z0]
+            hi = [x1, y1, z1]
+            for axis in range(3):
+                if n[axis]:
+                    delta = sign * n[axis] * depth
+                    lo[axis], hi[axis] = min(lo[axis], lo[axis] + delta), max(hi[axis], hi[axis] + delta)
+            self._add_body((*lo, *hi), f"{feature.Name}[{index + 1}]")
+        return feature
+
+    def _gusset(self, *args):
+        faces = [item for item, _mark in self.doc.SelectionManager.items]
+        self.gusset_calls.append((args, faces))
+        if "InsertGussetFeature3" in self.refuse or len(faces) != 2:
+            return None
+        feature = self._feature("Gusset", "Gusset")
+        x0, y0, z0, x1, y1, z1 = faces[0].box
+        self._add_body((x0, y0, z0, x0 + args[4], y0 + args[5], z0 + args[0]), f"{feature.Name}[1]")
+        return feature
+
+    def _weld_bead(self, mode, first, second, size, features_out=None):
+        self.bead_calls.append((mode, unwrap(first), unwrap(second), size))
+        if "InsertCosmeticWeldBead2" in self.refuse:
+            return None
+        feature = self._feature("Fillet Weld", "WeldBead")
+        feature.definition = FakeDefinition("WeldmentBeadFeatureData", UseOtherSide=False)
+        set_out(features_out, (feature,))
+        return (feature,)
+
+    def _weld_bead_selected(self, size):
+        """The older call: the faces or edges are the selection, the bead is the return value."""
+        self.bead_calls.append(("selected", len(self.doc.SelectionManager.items), size))
+        if "InsertCosmeticWeldBead" in self.refuse:
+            return None
+        feature = self._feature("Weld Bead", "CosmeticWeldBead")
+        feature.definition = FakeDefinition(
+            "CosmeticWeldBeadFeatureData", BeadSize=size, Side=1, IntermittentWeld=False
+        )
+        return feature
+
+
+def install_profile_library(app: FakeApp, root, configurations: dict[str, list[str]]) -> None:
+    """Make ``app`` report ``root`` as its weldment-profile folder and open ``.sldlfp`` files
+    read-only. ``configurations`` maps a file stem (``square tube``) to its configuration names."""
+    app.opened: list[str] = []
+    app.closed: list[str] = []
+    app.handle("GetUserPreferenceStringValue", lambda pref: str(root) if pref == 29 else "")
+
+    def open_doc(path, doc_type, options, config, errors, warnings):
+        app.opened.append(str(path))
+        stem = path_title(path).rsplit(".", 1)[0]
+        return FakeProfileFile(path, configurations.get(stem, ()))
+
+    app.handle("OpenDoc6", open_doc)
+    app.handle("CloseDoc", lambda title: app.closed.append(title))
+    app.handle("ActivateDoc3", lambda title, flag, option, errors: app.documents[0])

@@ -19,16 +19,16 @@ The original tools are **directly verified, tool by tool, against a live SolidWo
 install**. Every other supported year runs on the same code path and is checked
 automatically at connect time (see [Version support](#version-support)).
 
-56 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
+57 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
 
-* a validated YAML **CAD plan language** with 45 ops that builds a whole part, or a whole
+* a validated YAML **CAD plan language** with 48 ops that builds a whole part, or a whole
   **project** of parts, assemblies and drawings, in **one call**. It has loops
   (`repeat`/`for_each`), `@doc` references, industry-standard file names and folders, and
   resume after a failure ([docs/dsl.md](docs/dsl.md));
 * **`run_batch`**: any chain of tool calls in one round trip;
 * a **memory guard** that closes idle, saved documents before SolidWorks or the OS runs
   out of RAM. It asks before touching unsaved work, and it is safe with several agents;
-* **seven workflow skills**, delivered to every client: as Skills over MCP, as native
+* **eight workflow skills**, delivered to every client: as Skills over MCP, as native
   skills for Claude Code and Codex, as `/mcp__solidworks__<skill>` slash commands, and
   through `get_skill` ([docs/agent-workflows.md](docs/agent-workflows.md));
 * mechanical mates, exploded views, appearances, scenes, decals, PhotoView 360 rendering and
@@ -311,8 +311,9 @@ uv run python -c "import asyncio; from solidworks_mcp.server import mcp; print(l
 
 ### Skills in every client
 
-The seven workflow skills (`cad-plans`, `part-design`, `assembly-integration`,
-`drawing-release`, `quality-validation`, `manufacturing-review`, `cad-administration`)
+The eight workflow skills (`cad-plans`, `part-design`, `assembly-integration`,
+`drawing-release`, `quality-validation`, `manufacturing-review`, `cad-administration`,
+`weldment-frames`)
 reach the model however the client consumes them:
 
 | Client | How the skills arrive |
@@ -446,10 +447,11 @@ See [docs/sheet-metal.md](docs/sheet-metal.md).
 |---|---|
 | `inspect_cad_plan` | Validate a plan, project or `.yaml` path without touching SolidWorks: order, paths, naming, every problem. |
 | `execute_cad_plan` | Build a plan or a whole project in one call: checkpoints, partial-failure reporting, resume, verification. |
-| `describe_cad_ops` | Fields, types, units, defaults and an example for any of the 45 ops. Offline. |
+| `describe_cad_ops` | Fields, types, units, defaults and an example for any of the 48 ops. Offline. |
 | `run_batch` | Run any chain of tool calls in one round trip; `$ref` passes results along. |
 | `browse_hole_wizard` | Hole Wizard standards, fastener types and sizes (from the Toolbox database) with a ready-to-paste `hole_wizard` snippet. Offline; works inside `run_batch`. |
 | `list_drawing_resources` | Paper sizes, sheet formats, drawing templates and table templates the `sheet` and `table` plan ops accept. Read-only; `paper_sizes` works offline; works inside `run_batch`. |
+| `browse_weldment_profiles` | Weldment-profile standards, profile types and sizes (`.sldlfp` files) the `structural_member` plan op accepts. Read-only; works without SolidWorks (default folders) and inside `run_batch`. |
 
 ### Memory and skills
 | Tool | Purpose |
@@ -655,7 +657,7 @@ src/solidworks_mcp/
 ├── config.py            Settings resolution
 ├── memory.py            Memory guard: probes, open-document ledger, cross-agent leases
 ├── installer/           MCP client registration and native skill install
-├── skills/              The seven workflow skills (+ Skills over MCP, prompts, get_skill)
+├── skills/              The eight workflow skills (+ Skills over MCP, prompts, get_skill)
 ├── com/                 STA thread, compat layer, selection, constants, enums, finder
 ├── ops/                 documents, sketches, features, sheetmetal, drawings, assemblies,
 │                        mates, exploded, rendering, addins, definitions, analysis, scripting

@@ -189,6 +189,7 @@ NEW_TOOLS = {
     "get_skill",
     "browse_hole_wizard",
     "list_drawing_resources",
+    "browse_weldment_profiles",
 }
 
 

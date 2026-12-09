@@ -20,8 +20,9 @@ want role-specific system prompts, credentials, or approval gates.
 
 These roles map to the bundled skills: `part-design`,
 `assembly-integration`, `manufacturing-review`, `drawing-release`,
-`quality-validation`, and `cad-administration`. A seventh, `cad-plans`, is the
-shared authoring guide for plans, projects, generators, naming and `run_batch`.
+`quality-validation`, and `cad-administration`. `weldment-frames` covers welded
+frames (structural members, trims, end caps, gussets, weld beads, cut lists). `cad-plans`
+is the shared authoring guide for plans, projects, generators, naming and `run_batch`.
 
 Every skill opens with the same routing ladder:
 

@@ -93,7 +93,7 @@ from solidworks_mcp import skills as skill_catalog  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = ROOT / "src" / "solidworks_mcp" / "skills"
-SEVEN = {
+EIGHT = {
     "cad-plans",
     "part-design",
     "assembly-integration",
@@ -101,6 +101,7 @@ SEVEN = {
     "manufacturing-review",
     "quality-validation",
     "cad-administration",
+    "weldment-frames",
 }
 
 
@@ -108,8 +109,8 @@ def _skill_files():
     return sorted(SKILLS_DIR.glob("*/SKILL.md")) + sorted(SKILLS_DIR.glob("*/references/*.md"))
 
 
-def test_catalog_has_the_seven_skills():
-    assert set(skill_catalog.skill_names()) == SEVEN
+def test_catalog_has_the_eight_skills():
+    assert set(skill_catalog.skill_names()) == EIGHT
 
 
 @pytest.mark.parametrize("path", _skill_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
@@ -117,7 +118,7 @@ def test_every_skill_file_is_at_most_200_lines(path):
     assert len(path.read_text(encoding="utf-8").splitlines()) <= 200
 
 
-@pytest.mark.parametrize("name", sorted(SEVEN))
+@pytest.mark.parametrize("name", sorted(EIGHT))
 def test_skills_route_dsl_first_and_python_last(name):
     text = (SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
     routing = text[text.index("## Routing") :]
@@ -138,7 +139,7 @@ def test_skills_route_dsl_first_and_python_last(name):
 def test_get_skill_tool_lists_reads_and_rejects():
     listing = json.loads(srv.get_skill())
     assert listing["ok"]
-    assert {s["name"] for s in listing["data"]["skills"]} == SEVEN
+    assert {s["name"] for s in listing["data"]["skills"]} == EIGHT
 
     body = json.loads(srv.get_skill("cad-plans"))["data"]
     assert body["content"].startswith("# CAD plans")  # frontmatter stripped
@@ -154,7 +155,7 @@ def test_get_skill_tool_lists_reads_and_rejects():
 
 def test_every_skill_is_a_prompt_with_an_optional_task():
     prompts = {p.name: p for p in asyncio.run(mcp.list_prompts())}
-    assert set(prompts) >= SEVEN
+    assert set(prompts) >= EIGHT
     assert [a.name for a in prompts["part-design"].arguments or []] == ["task"]
     assert not any(a.required for a in prompts["part-design"].arguments or [])
 
@@ -167,7 +168,7 @@ def test_every_skill_is_a_prompt_with_an_optional_task():
 def test_instructions_route_and_list_every_skill():
     text = mcp.instructions
     assert text.index("execute_cad_plan") < text.index("execute_python")
-    for name in SEVEN:
+    for name in EIGHT:
         assert name in text
     assert "get_skill" in text
 

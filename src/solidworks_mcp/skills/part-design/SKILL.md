@@ -78,6 +78,13 @@ Start with `base_flange` (thickness, bend radius, K-factor), then `edge_flange`,
 `get_skill("cad-plans", file="references/sheet-metal-ops.md")`. In a project, set
 `kind: sheet_metal` so the file goes to `04_Sheet_Metal/` with the `SM` code.
 
+## Welded frames
+
+For frames from tube, pipe, angle or channel, use the weldment ops (`structural_member`,
+`weldment_trim`, `end_cap`, `gusset`, `weld_bead`) on a `sketch3d` path. Follow
+`get_skill("weldment-frames")`; `browse_weldment_profiles` lists the profile sizes. In a
+project, set `kind: weldment` so the file gets the `W` code.
+
 ## Feature names
 
 Descriptive PascalCase ids become tree names: `Base_Plate`, `Shaft_Bore`,
