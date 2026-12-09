@@ -83,7 +83,7 @@ def _ref(value):
 
 
 # ---------------------------------------------------------------------------
-# part: hole, pattern, reference geometry, rib, sweep, loft
+# part: hole, pattern, rib, sweep, loft
 # ---------------------------------------------------------------------------
 
 
@@ -164,46 +164,6 @@ def _compile_pattern(node: FeatureNode, state: CompileState):
         "unit": "m",
     }
     return [OpCall("features.create_pattern", kwargs)], 0
-
-
-class PlaneOp(FeatureBase):
-    op: Literal["plane"]
-    #: Plane to offset from: ``front``/``top``/``right``, a plan id, or a name.
-    base: StrictStr = "front"
-    #: Signed offset distance.
-    offset: Expr = 0
-    hide: StrictBool = True
-
-
-class AxisOp(FeatureBase):
-    op: Literal["axis"]
-    #: Two planes or edges (plan ids or names) whose intersection is the axis.
-    between: list[StrictStr] = Field(min_length=2, max_length=2)
-    types: list[Literal["PLANE", "EDGE", "plane", "edge"]] = ["PLANE", "PLANE"]
-    hide: StrictBool = True
-
-
-class PointOp(FeatureBase):
-    op: Literal["point"]
-    #: ``[x, y, z]`` of an existing vertex.
-    at: list[Expr]
-    hide: StrictBool = True
-
-
-def _compile_reference(node: FeatureNode, state: CompileState):
-    a = node.args
-    kwargs: dict = {"geometry_type": node.op, "hide": a["hide"], "unit": "m"}
-    if node.op == "plane":
-        kwargs.update(base_plane=RefName(a["base"]), offset=a["offset"])
-    elif node.op == "axis":
-        first, second = a["between"]
-        types = [t.upper() for t in a["types"]]
-        kwargs.update(
-            entity1=RefName(first), entity1_type=types[0], entity2=RefName(second), entity2_type=types[1]
-        )
-    else:
-        kwargs.update(point=list(a["at"]))
-    return [OpCall("features.add_reference_geometry", kwargs)], 0
 
 
 class RibOp(FeatureBase):
@@ -911,24 +871,6 @@ def specs() -> dict[str, OpSpec]:
             normalize={"point": _lengths(2), "label_offset": _lengths(2)},
         ),
     }
-    for name, summary in (
-        ("plane", "Offset reference plane from a base plane."),
-        ("axis", "Reference axis at the intersection of two planes or edges."),
-        ("point", "Reference point at a vertex."),
-    ):
-        model = {"plane": PlaneOp, "axis": AxisOp, "point": PointOp}[name]
-        out[name] = OpSpec(
-            name=name,
-            model=model,
-            produces="feature",
-            compile=_compile_reference,
-            result_key="feature",
-            summary=summary,
-            doc_types=_MODEL,
-            fields={"offset": "length"} if name == "plane" else {},
-            normalize={"at": _lengths(3)} if name == "point" else {},
-            soft_refs=lambda a: _names(a.get("base"), a.get("between")),
-        )
     return out
 
 

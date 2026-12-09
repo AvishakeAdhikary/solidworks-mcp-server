@@ -349,6 +349,12 @@ class FakeSelectionManager(FakeComObject):
     def GetSelectedObjectMark(self, index):
         return self.items[index - 1][1] if 0 < index <= len(self.items) else 0
 
+    def SetSelectedObjectMark(self, index, mark, action):
+        if not 0 < index <= len(self.items):
+            return False
+        self.items[index - 1] = (self.items[index - 1][0], mark)
+        return True
+
     def CreateSelectData(self):
         return _SelectData()
 
@@ -371,6 +377,26 @@ class FakeSketchManager(FakeComObject):
         self._doc.add_feature(sketch)
         self.ActiveSketch = sketch
         return None
+
+    def Insert3DSketch(self, update):
+        if self.ActiveSketch is not None:
+            self.ActiveSketch = None
+            return None
+        self._sketch3d_count = getattr(self, "_sketch3d_count", 0) + 1
+        sketch = FakeSketch(f"3DSketch{self._sketch3d_count}")
+        sketch.type_name = "3DProfileFeature"
+        self._doc.add_feature(sketch)
+        self.ActiveSketch = sketch
+        return None
+
+    def Create3PointArc(self, *args):
+        return self._add(FakeSegment("arc", *args))
+
+    def CreateSpline3(self, *args):
+        return self._add(FakeSegment("spline", *args))
+
+    def CreateFillet(self, radius, corners):
+        return self._add(FakeSegment("fillet", radius))
 
     def _add(self, segment):
         if self.ActiveSketch is not None:

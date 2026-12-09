@@ -27,6 +27,14 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "Solid modeling in a `part` document. Sketch first, then features that consume it.",
         ("part",),
     ),
+    "reference-ops.md": (
+        "Reference geometry and 3D sketch ops",
+        "Planes, axes, points and coordinate systems from references, and 3D sketches (paths for "
+        "sweeps, structural members and curves). A reference is a name or plan id, "
+        "`{face|edge|any_face|any_edge: <selector>}`, `{segment: {of: <sketch>, index: i}}` or "
+        "`{vertex: [x, y, z]}`.",
+        ("reference",),
+    ),
     "sheet-metal-ops.md": (
         "Sheet-metal ops",
         "Start with `base_flange`; every later sheet-metal op needs it. `sheet_metal` covers the rest.",

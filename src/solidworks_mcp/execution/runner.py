@@ -33,9 +33,11 @@ from ..ops import (
     drawings,
     exploded,
     features,
+    refgeom,
     rendering,
     scripting,
     sheetmetal,
+    sketch3d,
     sketches,
 )
 from ..util.result import ToolError
@@ -79,6 +81,9 @@ TARGETS: dict[str, Callable[..., dict]] = {
     "rendering.decal": rendering.decal,
     "rendering.render": rendering.render,
     "scripting.run_macro": scripting.run_macro,
+    # The arsenal extension.
+    "refgeom.create": refgeom.create,
+    "sketch3d.create_sketch3d": sketch3d.create_sketch3d,
 }
 
 

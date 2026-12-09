@@ -558,10 +558,18 @@ Args:
 
 ## `add_reference_geometry`
 
-Create a reference plane, axis or point.
+Create a reference plane, axis, point or coordinate system.
 
 A reference axis is required before a circular pattern; offset planes are how
-you sketch away from the default three.
+you sketch away from the default three. In a CAD plan use the ``plane``,
+``axis``, ``point`` and ``coordinate_system`` ops instead.
+
+The original arguments make an offset plane, a plane/edge axis and a vertex
+point. Pass ``reference_type`` or ``references`` (or
+``geometry_type="coordinate_system"``) for everything else. A reference is a
+tree name (``"Front Plane"``, ``"Axis1"``), ``{"face": i}``, ``{"edge": i}``,
+``{"any_face": i}``, ``{"any_edge": i}`` (indices from ``analyze_model``),
+``{"segment": i, "sketch": "3DSketch1"}`` or ``{"vertex": [x, y, z]}``.
 
 Args:
     geometry_type: ``plane``, ``axis`` or ``point``.
@@ -577,7 +585,27 @@ Args:
     point: Point only -- ``[x, y, z]`` of an existing vertex.
     hide: Hide the created geometry so it does not clutter the view. Selection
         by name still works when hidden.
-    unit: Unit for ``offset`` and ``point``.
+    unit: Unit for ``offset``, ``distance``, ``point`` and vertex references.
+    reference_type: Plane: ``offset``, ``angle``, ``parallel``,
+        ``perpendicular``, ``normal_to_curve``, ``midplane``, ``three_point``,
+        ``tangent``, ``coincident``, ``live_section``. Axis: ``two_planes``,
+        ``edge``, ``cylinder``, ``two_points``, ``point_face``. Point:
+        ``arc_center``, ``face_center``, ``on_edge``, ``projection``,
+        ``intersection``, ``coordinates`` (at ``point``, anywhere).
+    references: One to three references, in constraint order (plane: e.g.
+        angle = [plane or face, edge]; coordinate system: each a mapping with
+        ``role``: ``origin``, ``x``, ``y`` or ``z``).
+    constraints: Plane only -- override the type's constraint per reference:
+        ``parallel``, ``perpendicular``, ``coincident``, ``distance``,
+        ``angle``, ``tangent``, ``project``, ``midplane``.
+    distance: Plane distance constraint, or a point's distance along an edge.
+    angle: Angle plane, in degrees.
+    percent: ``on_edge`` point position, 0-100 % of the edge length.
+    count: ``on_edge``: this many evenly spaced points.
+    flip: Plane: flip the first constraint to the other side.
+    axis_flip: Coordinate system: ``[x, y, z]`` booleans to reverse axes.
+    rotation: Coordinate system at ``point`` (no references): rotation about
+        X, Y, Z in degrees (SolidWorks 2021+).
 
 | Parameter | Type | Required | Default |
 |---|---|---|---|
@@ -591,6 +619,16 @@ Args:
 | `point` | any |  | null |
 | `hide` | boolean |  | true |
 | `unit` | string (nullable) |  | null |
+| `reference_type` | string (nullable) |  | null |
+| `references` | any |  | null |
+| `constraints` | any |  | null |
+| `distance` | number (nullable) |  | null |
+| `angle` | number (nullable) |  | null |
+| `percent` | number (nullable) |  | null |
+| `count` | integer (nullable) |  | null |
+| `flip` | boolean (nullable) |  | null |
+| `axis_flip` | any |  | null |
+| `rotation` | any |  | null |
 
 ## `create_pattern`
 
@@ -1208,6 +1246,8 @@ Args:
           ``extrude_feature(up_to_face_index=...)``.
         * ``edges`` -- every edge with index ``i``, endpoints, midpoint, length.
           Feed ``i`` to ``add_edge_feature(edge_indices=[...])``.
+        * ``any_faces`` / ``any_edges`` -- the same over solid *and* surface
+          bodies (solid first, so solid indices match ``faces``/``edges``).
         * ``features`` -- the feature tree with types, suppression states and
           driving dimensions. The source of the names ``modify_dimension`` needs.
         * ``sketch`` -- one sketch's full geometry. Requires ``name``.
@@ -1220,11 +1260,13 @@ Args:
     axis: ``[x, y, z]`` -- faces and edges only: keep only entities roughly
         parallel to this direction.
     unit: Unit for ``near`` and reported display lengths.
-    select: faces and edges only: a semantic selector, the same one CAD plans
-        use, e.g. ``{"of": "Boss-Extrude1", "select": "top"}`` or
+    select: a semantic selector, the same one CAD plans use, e.g.
+        ``{"of": "Boss-Extrude1", "select": "top"}`` or
         ``{"type": "cylindrical", "radius": 5, "count": "all"}``. ``of`` is a
-        feature tree name. Returns just the matching indices; an ambiguous
-        match is an error that lists the candidates.
+        feature tree name. Works with ``faces``, ``edges``, ``any_faces``,
+        ``any_edges``, ``bodies`` and ``segments`` (``of`` names the sketch).
+        Returns just the matching indices; an ambiguous match is an error that
+        lists the candidates.
 
 | Parameter | Type | Required | Default |
 |---|---|---|---|

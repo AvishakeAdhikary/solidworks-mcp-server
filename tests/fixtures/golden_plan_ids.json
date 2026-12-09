@@ -8,6 +8,7 @@
     "chamfer": "efdf2e0f297170a0",
     "component": "ffbc612e6570d47f",
     "configuration": "0ec1129758ab5dfb",
+    "coordinate_system": "a8e76e7a1cf8aa00",
     "cut": "3f2347f453fec7c9",
     "decal": "4c75ef8a25f271e8",
     "dimension": "5f86b4c8ef9b871b",
@@ -35,6 +36,7 @@
     "sheet_metal": "0aaf9690f87ed94a",
     "shell": "30b9f0337b4ea289",
     "sketch": "562b45f9d77c6c97",
+    "sketch3d": "3a16e07b4c441c76",
     "sweep": "019e7cfd24881938",
     "view": "9f3f00f9df62e23c"
   },

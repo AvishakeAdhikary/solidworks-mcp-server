@@ -78,24 +78,6 @@ Linear, circular or mirror pattern of seed features. *Documents: part.*
 - Fields: `type`* (linear|circular|mirror), `features`* (list[str]), `count` (number|expr = 2), `spacing` (length), `direction` (X|Y|Z|x|y|z = X), `flip` (bool = false), `count2` (number|expr = 1), `spacing2` (length), `axis` (str), `angle` (angle = 360), `equal_spacing` (bool = true), `plane` (str = Right Plane), `geometry_pattern` (bool = false).
 - Example: `{id: Hole_Row, op: pattern, type: linear, features: [Mount_Hole], count: 4, spacing: 20, direction: X}`
 
-## `plane`
-
-Offset reference plane from a base plane. *Documents: assembly, part.*
-- Fields: `base` (str = front), `offset` (length = 0), `hide` (bool = true).
-- Example: `{id: Offset_Plane, op: plane, base: top, offset: 25}`
-
-## `axis`
-
-Reference axis at the intersection of two planes or edges. *Documents: assembly, part.*
-- Fields: `between`* (list[str]), `types` (list[PLANE|EDGE|plane|edge] = ['PLANE', 'PLANE']), `hide` (bool = true).
-- Example: `{id: Center_Axis, op: axis, between: [front, right]}`
-
-## `point`
-
-Reference point at a vertex. *Documents: assembly, part.*
-- Fields: `at`* (list[number|expr]), `hide` (bool = true).
-- Example: `{id: Ref_Point, op: point, at: [0, 0, 0]}`
-
 ## `dimension`
 
 Drive a named dimension (D1@sketch) to a length or angle. *Documents: assembly, part.*

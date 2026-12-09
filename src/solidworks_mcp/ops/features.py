@@ -1513,6 +1513,19 @@ def _insert_reference_point(doc, manager, point: list, location: tuple[float, fl
     return report
 
 
+def _refgeom_create(session, geometry_type, base_plane, offset, point, hide, unit, converter, extra) -> dict:
+    """The extended reference geometry path (:mod:`.refgeom`)."""
+    from . import refgeom
+
+    if geometry_type == "plane" and base_plane and not extra.get("references"):
+        extra["references"] = [base_plane]
+    if offset and "distance" not in extra:
+        extra["distance"] = offset
+    return refgeom.create(
+        session, geometry_type, point=point, hide=hide, unit=unit, converter=converter, **extra
+    )
+
+
 def add_reference_geometry(
     session: SolidWorksSession,
     geometry_type: str,
@@ -1527,6 +1540,7 @@ def add_reference_geometry(
     hide: bool = True,
     unit: str | None = None,
     converter: units.UnitConverter | None = None,
+    **extra,
 ) -> dict:
     """Create a reference plane, axis or point.
 
@@ -1549,7 +1563,16 @@ def add_reference_geometry(
         hide: Hide the created geometry so it does not clutter the view. Selection
             by name still works on hidden reference geometry.
         unit: Unit for ``offset`` and ``point``.
+        **extra: ``reference_type``, ``references``, ``constraints``, ``distance``,
+            ``angle``, ``percent``, ``count``, ``flip``, ``axis_flip`` and
+            ``rotation`` -- given (or ``geometry_type="coordinate_system"``), the
+            call goes to :func:`solidworks_mcp.ops.refgeom.create`.
     """
+    extra = {k: v for k, v in extra.items() if v is not None}
+    if extra or geometry_type == "coordinate_system":
+        return _refgeom_create(
+            session, geometry_type, base_plane, offset, point, hide, unit, converter, extra
+        )
     doc = session.require_doc("PART", "ASSEMBLY")
     converter = converter or units.UnitConverter(session.config.default_unit)
     kind = one_of(geometry_type, "geometry_type", REFERENCE_TYPES)

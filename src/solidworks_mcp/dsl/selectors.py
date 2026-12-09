@@ -170,7 +170,9 @@ def build(kind: str, spec: dict, *, near=None, radius=None, path: str = "") -> S
 
     index = spec.get("index")
     if index is not None:
-        others = [k for k in ("of", "select", "type", "normal", "direction", "near", "radius") if spec.get(k)]
+        # A segment index counts within its sketch, so segments keep ``of``.
+        keys = ("select", "type", "normal", "direction", "near", "radius")
+        others = [k for k in (keys if kind == "segments" else ("of", *keys)) if spec.get(k)]
         if others:
             raise DslError(
                 "DSL_SELECTOR_INVALID",

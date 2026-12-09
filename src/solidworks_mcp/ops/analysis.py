@@ -31,9 +31,20 @@ ANALYSIS_TYPES = {
     "bodies",
     "faces",
     "edges",
+    "any_faces",
+    "any_edges",
     "features",
     "sketch",
     "configurations",
+}
+
+#: Entity lists and readers per topology kind. ``any_*`` cover surface bodies too
+#: (solid first, so a solid entity keeps its index).
+_TOPOLOGY = {
+    "faces": (selection.flatten_faces, selection.face_geometry),
+    "edges": (selection.flatten_edges, selection.edge_geometry),
+    "any_faces": (selection.flatten_faces_all, selection.face_geometry),
+    "any_edges": (selection.flatten_edges_all, selection.edge_geometry),
 }
 
 
@@ -93,7 +104,7 @@ def analyze_model(
         return {"analysis_type": kind, **selection.body_summary(doc)}
     if kind == "bodies":
         return _bodies(doc, precision)
-    if kind in {"faces", "edges"}:
+    if kind in _TOPOLOGY:
         return _topology(session, doc, kind, converter, unit, near, limit, axis, precision)
     if kind == "features":
         return _features(session, doc, converter, precision)
@@ -239,8 +250,9 @@ def _bodies(doc, precision) -> dict:
 
 def _topology(session, doc, kind, converter, unit, near, limit, axis, precision) -> dict:  # noqa: C901 - pre-existing, live-verified dispatch; not refactored to avoid behaviour risk
     """Faces or edges with stable indices, optionally filtered by proximity/direction."""
-    entities = selection.flatten_faces(doc) if kind == "faces" else selection.flatten_edges(doc)
-    reader = selection.face_geometry if kind == "faces" else selection.edge_geometry
+    flatten, reader = _TOPOLOGY[kind]
+    entities = flatten(doc)
+    base = kind.replace("any_", "")
 
     if not entities:
         return {
@@ -269,7 +281,7 @@ def _topology(session, doc, kind, converter, unit, near, limit, axis, precision)
         record = {"i": index}
         record.update(reader(entity, precision))
 
-        if axis_vector is not None and not _matches_axis(record, kind, axis_vector):
+        if axis_vector is not None and not _matches_axis(record, base, axis_vector):
             continue
 
         if near_point is not None:
@@ -301,6 +313,11 @@ def _topology(session, doc, kind, converter, unit, near, limit, axis, precision)
         else "add_edge_feature(edge_indices=[...])"
     )
     note = f"Feed 'i' to {consumers}. Coordinates are in metres."
+    if kind != base:
+        note = (
+            f"Indices over solid and surface bodies; feed 'i' to {kind} selectors "
+            "({index: i}) or reference {any_" + base[:-1] + ": i}. Coordinates are in metres."
+        )
     if truncated:
         # Say so explicitly: a silently capped list reads as "this is everything".
         note += f" Output was capped at {cap} entries -- narrow it with near/limit/axis."
@@ -444,7 +461,7 @@ def _sketch(doc, name: str, precision: int) -> dict:
         available = [
             compat.feature_name(f)
             for f in compat.iter_features(doc)
-            if compat.feature_type(f) == "ProfileFeature"
+            if compat.feature_type(f) in ("ProfileFeature", "3DProfileFeature")
         ]
         raise ToolError(
             "SKETCH_NOT_FOUND",
@@ -752,6 +769,15 @@ def compare_documents(
 # ---------------------------------------------------------------------------
 
 
+def _selectable(doc, kind: str, of) -> tuple[list, object]:
+    if kind == "bodies":
+        return selection.all_bodies(doc), selection.body_geometry
+    if kind == "segments":
+        return selection.sketch_segments(selection.sketch_of(doc, str(of or ""))), selection.segment_geometry
+    flatten, reader = _TOPOLOGY[kind]
+    return flatten(doc), reader
+
+
 def select_entities(
     session: SolidWorksSession,
     analysis_type: str,
@@ -778,7 +804,7 @@ def select_entities(
 
     session.require_doc("PART")
     converter = converter or units.UnitConverter(session.config.default_unit)
-    kind = one_of(analysis_type, "analysis_type", {"faces", "edges"})
+    kind = one_of(analysis_type, "analysis_type", set(_TOPOLOGY) | {"bodies", "segments"})
     if not isinstance(select, dict):
         raise ToolError("INVALID_PARAMETER", 'select must be an object, e.g. {"select": "top"}.')
     spec = dict(select)
@@ -806,14 +832,13 @@ def select_entities(
     indices = resolve(session, selector, {str(of): str(of)} if of else {}, label="select")
 
     doc = session.active_doc()
-    everything = selection.flatten_faces(doc) if kind == "faces" else selection.flatten_edges(doc)
-    reader = selection.face_geometry if kind == "faces" else selection.edge_geometry
+    everything, reader = _selectable(doc, kind, of)
     precision = session.config.precision
     matches = [{"i": i, **reader(everything[i], precision)} for i in indices]
     return {
         "analysis_type": kind,
         "select": select,
         "indices": indices,
-        f"{kind[:-1]}_count": len(indices),
+        ("body_count" if kind == "bodies" else f"{kind[:-1]}_count"): len(indices),
         kind: matches,
     }

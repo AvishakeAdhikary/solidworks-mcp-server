@@ -141,15 +141,37 @@ def select_entity(entity, append: bool = False, mark: int = 0, doc=None) -> bool
 
     for candidate_data in (select_data, nothing(), None):
         try:
-            return bool(entity.Select4(append, candidate_data))
+            selected = bool(entity.Select4(append, candidate_data))
         except Exception:
             continue
+        if selected and mark and doc is not None:
+            ensure_last_mark(doc, mark)
+        return selected
 
     # Pre-2010 fallback: IEntity.Select with mark.
     try:
         return bool(entity.Select(append, mark))
     except Exception:
         return False
+
+
+def ensure_last_mark(doc, mark: int) -> None:
+    """Give the most recent selection ``mark`` if SolidWorks dropped it.
+
+    Verified on 2023: ``Select4`` with a ``SelectData`` whose ``Mark`` is 1 selected
+    the edge with mark 0, so ``InsertRefPlane`` saw no second reference.
+    ``SetSelectedObjectMark`` corrects it. Best effort: a build without it keeps
+    the old behaviour.
+    """
+    manager = pm(doc, "SelectionManager", default=None)
+    if manager is None:
+        return
+    try:
+        count = manager.GetSelectedObjectCount2(-1)
+        if count and manager.GetSelectedObjectMark(count) != mark:
+            manager.SetSelectedObjectMark(count, mark, 0)  # swSelectionMarkSet
+    except Exception as exc:
+        logger.debug("could not set selection mark %s: %s", mark, exc)
 
 
 def select_feature(feature, append: bool = False, mark: int = 0) -> bool:

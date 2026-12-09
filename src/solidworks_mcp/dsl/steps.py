@@ -50,6 +50,9 @@ TARGETS = frozenset(
         "rendering.decal",
         "rendering.render",
         "scripting.run_macro",
+        # The arsenal extension.
+        "refgeom.create",
+        "sketch3d.create_sketch3d",
     }
 )
 
