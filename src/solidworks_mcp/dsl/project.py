@@ -25,6 +25,7 @@ op, selector, generator and verification rule works unchanged inside it::
       - id: gearbox_drawing
         type: drawing
         drawing_of: gearbox               # same number and name as its model
+        sheet: {size: A3, scale: [1, 2]}  # optional: a sheet op before the plan's features
         plan: {features: [{id: Front_View, op: view, view: front}]}
 
 ``"@<document id>"`` anywhere in a document's plan is replaced by that
@@ -104,6 +105,9 @@ class DocumentEntry(Model):
     number: Annotated[int, Field(ge=0)] | None = None
     #: Drawings: the model document this drawing details.
     drawing_of: Id | None = None
+    #: Drawings: the ``sheet`` op's fields (size, format, scale, projection, ...), run
+    #: before the plan's own features. Not part of any plan; it only adds an op.
+    sheet: dict[str, Any] | None = None
     properties: dict[StrictStr, StrictStr | StrictInt | float] = {}
     exports: list[StrictStr] = []
     keep_open: StrictBool = False
@@ -367,6 +371,8 @@ def _stage(entry: DocumentEntry, where: str, position: int, spec: ProjectSpec, b
     plan["parameters"] = {**spec.parameters, **(plan.get("parameters") or {}), **entry.parameters}
     if entry.drawing_of and doc_type != "drawing":
         raise DslError("DSL_SCHEMA_INVALID", "drawing_of applies to drawing documents.", path=where)
+    if entry.sheet is not None and doc_type != "drawing":
+        raise DslError("DSL_SCHEMA_INVALID", "sheet applies to drawing documents.", path=f"{where}.sheet")
     return {
         "entry": entry,
         "where": where,
@@ -466,6 +472,8 @@ def _resolve_refs(item: dict, by_id: dict) -> tuple[dict, list[str]]:
 def _append_ops(item: dict, plan: dict, spec: ProjectSpec, naming: layout.Naming) -> None:
     entry = item["entry"]
     features = list(plan.get("features") or [])
+    if entry.sheet is not None:
+        features.insert(0, {**entry.sheet, "id": "_sheet", "op": "sheet"})
     if spec.execution.properties and item["type"] != "drawing":
         properties = {"Description": layout.title_case(item["name"]).replace("_", " ")}
         if item["part_no"]:

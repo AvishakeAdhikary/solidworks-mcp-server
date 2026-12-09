@@ -188,6 +188,7 @@ NEW_TOOLS = {
     "manage_memory",
     "get_skill",
     "browse_hole_wizard",
+    "list_drawing_resources",
 }
 
 

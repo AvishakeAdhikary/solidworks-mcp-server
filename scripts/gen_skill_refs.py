@@ -71,7 +71,13 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "drawing-ops.md": (
         "Drawing ops",
         "In a `drawing` document (`document: {type: drawing}`). In a project, `model: '@<doc id>'` "
-        "points a view at a part or assembly built earlier; the drawing then shares its number and name.",
+        "points a view at a part or assembly built earlier; the drawing then shares its number and name. "
+        "Put `sheet` first: it sets the paper size (A3, ISO first-angle by default), sheet format, scale "
+        "and projection; in a project, a document entry's `sheet: {...}` adds it for you. `table` "
+        "inserts a general, BOM, hole, revision, weldment cut-list, weld, bend, punch or ISO 2768 "
+        "general-tolerance table; its `view` is a `view` op's id. Call `list_drawing_resources` (or "
+        "inside `run_batch`) before writing a sheet `format` or a table `template` name. Sheet `scale` "
+        "is `[numerator, denominator]`.",
         ("drawing",),
     ),
     "output-ops.md": (

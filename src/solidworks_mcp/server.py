@@ -6,7 +6,7 @@ operation onto the STA COM thread, wrap the outcome in the standard envelope. Th
 ``@tool`` decorator does the marshalling and error handling so each tool body stays
 about the SolidWorks work.
 
-Tool inventory (55 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
+Tool inventory (56 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
 into one batch ``add_sketch_entities``, six drawing tools into two, and separate
 extrude/cut/revolve/sweep/loft tools into one ``extrude_feature``). The tests list
 every name (``tests/test_tool_surface.py``); ``docs/tools.md`` is generated:
@@ -30,7 +30,7 @@ Assemblies              ``insert_component``, ``add_mate``, ``analyze_assembly``
                         ``save_body_as_part``, ``exploded_view``
 Analysis                ``analyze_model``, ``analyze_drawing``, ``get_selection``,
                         ``compare_documents``
-Catalogs                ``browse_hole_wizard``
+Catalogs                ``browse_hole_wizard``, ``list_drawing_resources``
 Rendering               ``appearance``, ``scene``, ``decal``, ``render``
 Add-ins                 ``add_addin``, ``remove_addin``
 Scripting               ``execute_python``, ``run_macro``
@@ -74,6 +74,7 @@ from .ops import (
     rendering,
     scripting,
     sheetmetal,
+    sheets,
     sketches,
 )
 from .skills import (
@@ -2450,6 +2451,36 @@ def browse_hole_wizard(
     else:
         message = "Hole Wizard hole types and standards."
     return R.ok("browse_hole_wizard", message, data)
+
+
+@mcp.tool()
+def list_drawing_resources(kind: str | None = None) -> str:
+    """List what the ``sheet`` and ``table`` plan ops accept: paper sizes, sheet formats, templates.
+
+    Read-only. ``paper_sizes`` works without SolidWorks; the folder kinds (sheet formats,
+    drawing templates, table templates) are read from the SolidWorks file-location
+    settings when it is connected. Use it before writing a ``format`` or ``template``
+    name in a ``sheet`` or ``table`` op. Callable inside ``run_batch``.
+
+    Args:
+        kind: One of ``sheet_formats``, ``drawing_templates``, ``table_templates`` or
+            ``paper_sizes``. Omit for all of them.
+    """
+    try:
+        if kind is not None and kind not in sheets.RESOURCE_KINDS:
+            raise R.ToolError(
+                "INVALID_PARAMETER",
+                f"kind {kind!r} is not valid.",
+                hint=f"One of: {', '.join(sheets.RESOURCE_KINDS)}.",
+            )
+        if SESSION.app is None:
+            data = sheets.list_resources(SESSION, kind)
+        else:
+            data = SESSION.com.call(sheets.list_resources, SESSION, kind, timeout=30.0)
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("list_drawing_resources", exc)
+    shown = [k for k in sheets.RESOURCE_KINDS if k in data]
+    return R.ok("list_drawing_resources", f"Drawing resources: {', '.join(shown) or 'none'}.", data)
 
 
 #: Tools run_batch will not dispatch: itself (no nesting).

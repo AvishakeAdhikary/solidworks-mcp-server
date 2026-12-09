@@ -13,7 +13,8 @@ description: Create and review SolidWorks drawings and release packages (views, 
 3. **A single typed tool**: one isolated view or annotation fix.
 4. **`execute_python`, last resort**: a drawing API gap no op reaches. State it first.
 
-Project syntax is in the `cad-plans` skill. Op fields: `describe_cad_ops(ops=["view", "annotate"])`.
+Project syntax is in the `cad-plans` skill. Op fields:
+`describe_cad_ops(ops=["sheet", "view", "annotate", "table"])`.
 
 ## Confirm before building
 
@@ -40,6 +41,7 @@ documents:
   - id: bracket_drawing
     drawing_of: bracket                       # BRK-P0001_Mounting_Bracket.SLDDRW
     exports: [PDF, DXF]
+    sheet: {size: A3, scale: [1, 2]}          # ISO first-angle; the op is added before the views
     plan:
       features:
         - {id: Front_View, op: view, view: front, position: [100, 150], scale: 1}
@@ -48,6 +50,7 @@ documents:
         - {id: Model_Dimensions, op: annotate, action: model_dimensions}
         - {id: Center_Marks, op: annotate, action: center_marks}
         - {id: Finish_Note, op: annotate, action: note, text: "BREAK SHARP EDGES 0.5 MAX", point: [30, 20]}
+        - {id: Parts_List, op: table, type: bom, view: Front_View, bom_kind: parts_only, anchor: top_right}
 ```
 
 What happens:
@@ -71,6 +74,23 @@ For a drawing of an existing model, give the project a single drawing document a
 
 Field details: `get_skill("cad-plans", file="references/drawing-ops.md")`.
 
+## Sheet and tables
+
+* `sheet` sets up the active sheet: `size` (default `A3`, ISO first-angle projection; `A4`,
+  `A2`, `A1`, `A0`, `ANSI_A`..`ANSI_E`, or `custom` with `width` and `height`), `format`
+  (a `.slddrt` path, a format name such as `a3 - iso`, or `none`), `show_format`, `scale`
+  as `[num, den]`, `projection: third` for ANSI, and `new: true` for an extra sheet. Put it
+  first. In a project, give the document entry `sheet: {...}` and the op is added for you.
+* `table` takes a `type`: `general` (`rows` and `columns`, or `data`), `bom` (`view`,
+  `bom_kind`: `top_level`, `parts_only`, `indented`; `configuration`), `hole` (`view`,
+  `datum`, `faces`), `revision`, `weldment_cut_list`, `weld`, `bend`, `punch` (each
+  with a `view`) and `general_tolerance` (`tolerance_class`: `f`, `m`, `c` or `v`,
+  ISO 2768). All take `at` (position on the sheet), `anchor` and `template`. `view` is a
+  `view` op's id, so the table runs after it.
+* Call `list_drawing_resources` (alone or in `run_batch`) before writing a `format` or a
+  `template` name: it lists the sheet formats, drawing templates, table templates and
+  paper sizes. Never guess a template name.
+
 ## Review before release
 
 In one `run_batch`:
@@ -90,5 +110,5 @@ standard compliance). Tool success is not a standards review.
 
 ## Last resort: execute_python
 
-Only for a drawing API operation that no op or tool reaches (e.g. a special table type).
+Only for a drawing API operation that no op or tool reaches (e.g. a custom table layout).
 Name the gap first. It has no validation, checkpoint, rollback or resume.

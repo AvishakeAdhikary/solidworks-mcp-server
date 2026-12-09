@@ -55,6 +55,8 @@ TARGETS = frozenset(
         "sketch3d.create_sketch3d",
         "holes.create_hole_wizard",
         "holes.create_advanced_hole",
+        "sheets.setup_sheet",
+        "tables.insert_table",
     }
 )
 

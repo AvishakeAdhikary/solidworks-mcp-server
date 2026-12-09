@@ -38,8 +38,10 @@ from ..ops import (
     rendering,
     scripting,
     sheetmetal,
+    sheets,
     sketch3d,
     sketches,
+    tables,
 )
 from ..util.result import ToolError
 from . import reconcile, resolve, verifier
@@ -87,6 +89,8 @@ TARGETS: dict[str, Callable[..., dict]] = {
     "sketch3d.create_sketch3d": sketch3d.create_sketch3d,
     "holes.create_hole_wizard": holes.create_hole_wizard,
     "holes.create_advanced_hole": holes.create_advanced_hole,
+    "sheets.setup_sheet": sheets.setup_sheet,
+    "tables.insert_table": tables.insert_table,
 }
 
 

@@ -277,3 +277,271 @@ def test_advanced_hole_through_a_plan(server):
         assert _tree(server).get("Pin_Hole") is not None
     finally:
         server.close_document(save=False)
+
+
+# ---------------------------------------------------------------------------
+# Drawing sheets and tables (P3)
+# ---------------------------------------------------------------------------
+
+TWO_HOLE_PLATE = (
+    PLATE.split("  - id: Bore_Sketch")[0]
+    + """  - id: Holes_Sketch
+    op: sketch
+    on: {of: Plate, select: front}
+    entities: [{type: circle, cx: 20, cy: 15, radius: 4}, {type: circle, cx: 60, cy: 45, radius: 5}]
+  - {id: Holes, op: cut, profile: Holes_Sketch, through_all: true}
+"""
+)
+
+
+def _save_part(server, plan: str, path) -> str:
+    call(server.execute_cad_plan, plan=plan)
+    call(server.save_document, file_path=str(path))
+    return str(path)
+
+
+def _new_drawing(server, model_path: str, views=(("front", [100, 150]),)):
+    from solidworks_mcp.ops import documents, drawings
+
+    session = server.SESSION
+
+    def build():
+        documents.new_document(session, "drawing")
+        for kind, position in views:
+            drawings.add_view(session, kind, position=position, model_path=model_path, unit="mm")
+
+    session.com.call(build)
+    return session
+
+
+def _sheet_properties(session) -> dict:
+    from solidworks_mcp.com import compat
+    from solidworks_mcp.com.compat import pm
+
+    def read():
+        doc = session.active_doc()
+        sheet = pm(doc, "GetCurrentSheet")
+        props = compat.as_floats(pm(sheet, "GetProperties2"))
+        return {
+            "name": pm(sheet, "GetName"),
+            "template": pm(sheet, "GetTemplateName"),
+            "paper": int(props[0]),
+            "scale": (props[2], props[3]),
+            "first_angle": bool(props[4]),
+            "size": (props[5], props[6]),
+            "sheets": list(compat.as_list(pm(doc, "GetSheetNames"))),
+            "visible": bool(sheet.SheetFormatVisible),
+        }
+
+    return session.com.call(read)
+
+
+def _table_texts(session) -> list[list[list[str]]]:
+    """The displayed text of every table on the active sheet, rows of cells."""
+    from solidworks_mcp.com import compat
+    from solidworks_mcp.ops import drawings
+
+    def read():
+        doc = session.active_doc()
+        first = next(iter(drawings.iter_views(doc)))
+        out = []
+        for table in compat.as_list(compat.pm(first, "GetTableAnnotations", default=None)):
+            rows, columns = table.RowCount, table.ColumnCount
+            out.append([[table.DisplayedText(r, c) for c in range(columns)] for r in range(rows)])
+        return out
+
+    return session.com.call(read)
+
+
+def _sheet(session, **kwargs):
+    from solidworks_mcp.ops import sheets
+
+    return session.com.call(sheets.setup_sheet, session, unit="mm", **kwargs)
+
+
+def _insert(session, table_type, **kwargs):
+    from solidworks_mcp.ops import tables
+
+    return session.com.call(tables.insert_table, session, table_type, unit="mm", **kwargs)
+
+
+def test_sheet_a3_first_angle_with_the_iso_format(server, tmp_path):
+    part = _save_part(server, PLATE, tmp_path / "plate.sldprt")
+    session = _new_drawing(server, part)
+    try:
+        result = _sheet(session)
+        assert result["api"].startswith("SetupSheet")
+        assert (result["size"], result["projection"], result["format"]) == ("A3", "first", "a3 - iso")
+        assert result["width"] == pytest.approx(420.0)
+        assert result["height"] == pytest.approx(297.0)
+        props = _sheet_properties(session)
+        assert props["paper"] == 8  # swDwgPaperA3size
+        assert props["first_angle"] is True
+        assert props["template"].lower().endswith("a3 - iso.slddrt")
+        assert props["size"] == pytest.approx((0.42, 0.297))
+        # the view that was on the sheet is still there
+        assert call(server.analyze_drawing)["data"]["view_count"] == 1
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+def test_sheet_without_a_format_custom_size_scale_and_a_new_sheet(server, tmp_path):
+    part = _save_part(server, PLATE, tmp_path / "plate.sldprt")
+    session = _new_drawing(server, part)
+    try:
+        _sheet(session, size="A4", format="none", scale=[1, 2], projection="third", name="Main")
+        props = _sheet_properties(session)
+        assert (props["name"], props["paper"], props["template"]) == ("Main", 6, "")
+        assert props["scale"] == (1.0, 2.0)
+        assert props["first_angle"] is False
+
+        custom = _sheet(session, size="custom", width=500, height=300, format="none", show_format=False)
+        assert custom["size"] == "custom"
+        props = _sheet_properties(session)
+        assert props["size"] == pytest.approx((0.5, 0.3))
+        assert props["visible"] is False
+
+        second = _sheet(session, new=True, name="Details", size="A4", scale=[2, 1])
+        assert second["api"].startswith("NewSheet")
+        assert second["sheet"] == "Details"
+        props = _sheet_properties(session)
+        assert props["sheets"] == ["Main", "Details"]
+        assert (props["name"], props["scale"]) == ("Details", (2.0, 1.0))
+        assert props["first_angle"] is True
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+def test_list_drawing_resources_reads_the_solidworks_folders(server):
+    from solidworks_mcp.ops import sheets
+
+    session = server.SESSION
+    result = session.com.call(sheets.list_resources, session)
+    names = {entry["name"] for entry in result["sheet_formats"]}
+    assert "a3 - iso" in names
+    assert result["drawing_templates"]
+    assert result["table_templates"]["bom"]
+    assert any(entry["name"] == "A3" for entry in result["paper_sizes"])
+
+
+def test_general_revision_and_tolerance_tables(server, tmp_path):
+    part = _save_part(server, PLATE, tmp_path / "plate.sldprt")
+    session = _new_drawing(server, part)
+    try:
+        _sheet(session, format="none")
+        general = _insert(
+            session,
+            "general",
+            data=[["ITEM", "NOTE"], ["1", "Deburr"], ["2", "Anodise"]],
+            title="NOTES",
+            at=[20, 280],
+        )
+        assert (general["rows"], general["columns"], general["route"]) == (3, 2, "InsertTableAnnotation2")
+        revision = _insert(session, "revision", at=[410, 287], anchor="top_right")
+        assert revision["route"] == "InsertRevisionTable2"
+        assert revision["rows"] >= 1
+        tolerance = _insert(session, "general_tolerance", tolerance_class="f", at=[300, 150])
+        assert tolerance["route"] in ("general_table", "InsertGeneralToleranceTableAnnotation")
+        texts = _table_texts(session)
+        # the visible title is row 0 of the table; the data follows it
+        assert texts[0][0][0] == "NOTES"
+        assert texts[0][1:] == [["ITEM", "NOTE"], ["1", "Deburr"], ["2", "Anodise"]]
+        flat = [cell for table in texts for row in table for cell in row]
+        assert "\u00b10.05" in flat  # ISO 2768-f, 0.5 to 3 mm
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+def test_hole_and_part_bom_tables(server, tmp_path):
+    part = _save_part(server, TWO_HOLE_PLATE, tmp_path / "plate.sldprt")
+    session = _new_drawing(server, part)
+    try:
+        _sheet(session, format="none", scale=[2, 1])
+        hole = _insert(session, "hole", at=[300, 200])
+        assert (hole["rows"], hole["columns"], hole["route"]) == (3, 4, "InsertHoleTable2")
+        texts = _table_texts(session)
+        sizes = [row[3] for row in texts[0][1:]]
+        assert len(sizes) == 2
+        assert any("8.00" in size for size in sizes)
+        assert any("10.00" in size for size in sizes)
+        bom = _insert(session, "bom", at=[300, 100])
+        assert bom["route"].startswith("InsertBomTable")
+        assert bom["rows"] == 2  # header + the plate
+        error = _bom_on_part_error(session)
+        assert error.code == "TABLE_FAILED"
+        assert "parts_only" in error.hint
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+def _bom_on_part_error(session):
+    from solidworks_mcp.ops import tables
+    from solidworks_mcp.util.result import ToolError
+
+    with pytest.raises(ToolError) as info:
+        session.com.call(tables.insert_table, session, "bom", bom_kind="top_level", unit="mm")
+    return info.value
+
+
+def test_assembly_bom_table(server, tmp_path):
+    part = _save_part(server, PLATE, tmp_path / "plate.sldprt")
+    posix = part.replace("\\", "/")
+    plan = f"""
+version: 1
+document: {{type: assembly, mode: new}}
+units: mm
+features:
+  - {{id: a, op: component, file: "{posix}", fixed: true}}
+  - {{id: b, op: component, file: "{posix}", position: [100, 0, 0], fixed: false}}
+"""
+    call(server.close_document, save=False, close_all=True)
+    call(server.execute_cad_plan, plan=plan)
+    assembly = str(tmp_path / "pair.sldasm")
+    call(server.save_document, file_path=assembly)
+    session = _new_drawing(server, assembly, views=(("isometric", [150, 150]),))
+    try:
+        _sheet(session, format="none")
+        bom = _insert(session, "bom", at=[300, 250])
+        texts = _table_texts(session)
+        assert bom["rows"] == 2
+        assert texts[0][1][0] == "1"
+        assert texts[0][1][-1] == "2"  # two instances of the plate, last column is the quantity
+        indented = _insert(session, "bom", bom_kind="indented", at=[300, 150])
+        assert indented["rows"] >= 2
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+def test_bend_table_on_a_flat_pattern_view(server, tmp_path):
+    from pathlib import Path
+
+    box = Path(__file__).resolve().parents[2] / "examples" / "plans" / "sheet_metal_box.yaml"
+    part = _save_part(server, box.read_text(encoding="utf-8"), tmp_path / "box.sldprt")
+    session = _new_drawing(server, part, views=(("flat_pattern", [150, 150]),))
+    try:
+        _sheet(session, format="none")
+        bend = _insert(session, "bend", at=[300, 250])
+        assert bend["route"] == "InsertBendTable"
+        assert bend["rows"] >= 3  # header + the bends of the tray
+        texts = _table_texts(session)
+        assert texts[0][0][0].lower() == "tag"
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+def test_weld_and_punch_tables_fail_clearly_without_welds_or_punches(server, tmp_path):
+    from solidworks_mcp.ops import tables
+    from solidworks_mcp.util.result import ToolError
+
+    part = _save_part(server, PLATE, tmp_path / "plate.sldprt")
+    session = _new_drawing(server, part)
+    try:
+        _sheet(session, format="none")
+        for table_type in ("weld", "punch"):
+            with pytest.raises(ToolError) as info:
+                session.com.call(tables.insert_table, session, table_type, unit="mm")
+            assert info.value.code == "TABLE_FAILED"
+            assert info.value.hint
+        assert _table_texts(session) == []  # the header-only weld table was removed again
+    finally:
+        server.close_document(save=False, close_all=True)

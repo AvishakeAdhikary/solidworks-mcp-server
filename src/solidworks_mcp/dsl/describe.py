@@ -65,6 +65,9 @@ EXAMPLES: dict[str, str] = {
     "render": "{id: Hero_Shot, op: render, action: final, path: 'C:/work/renders/hero.png', width: 1920, height: 1080}",
     "view": "{id: Front_View, op: view, view: front, model: '@housing', position: [120, 150], scale: 0.5}",
     "annotate": "{id: Model_Dims, op: annotate, action: model_dimensions}",
+    "sheet": "{id: Sheet_Setup, op: sheet, size: A3, scale: [1, 2], projection: first}",
+    "table": "{id: Parts_List, op: table, type: bom, view: Front_View, bom_kind: parts_only, "
+    "anchor: top_right}",
 }
 
 GROUPS: dict[str, tuple[str, ...]] = {
@@ -92,7 +95,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "reference": ("plane", "axis", "point", "coordinate_system", "sketch3d"),
     "sheet_metal": ("base_flange", "edge_flange", "hem", "sheet_metal"),
     "assembly": ("component", "mate", "explode"),
-    "drawing": ("view", "annotate"),
+    "drawing": ("sheet", "view", "annotate", "table"),
     "output": ("properties", "save", "export", "render", "scene", "decal", "macro"),
 }
 

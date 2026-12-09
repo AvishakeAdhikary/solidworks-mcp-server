@@ -112,8 +112,10 @@ execution: {stop_on_error: true, name_features: true, rebuild_each: false}
 | `sheet_metal` | part | `type`* (miter_flange, swept_flange, tab_and_slot, sketched_bend, flat_pattern, fold, forming_tool), `profile`, `edges`, `options` | `sheet_metal_feature` |
 | `explode` | assembly | `steps`* `[{components, direction, distance}]`, `configuration` | `exploded_view` (create, then each step) |
 | `body_as_part` | part | `body_index`*, `path`* | `save_body_as_part` |
+| `sheet` | drawing | `size` (A3 default, A4..A0, ANSI_A..ANSI_E, custom), `width`/`height`, `format`, `show_format`, `scale` `[num, den]`, `projection` (first/third), `new`, `name` | `ops/sheets.py` |
 | `view` | drawing | `view`*, `model` (path or `@doc`), `position`, `scale`, `display_mode`, `section_line` ... | `create_drawing_view` |
 | `annotate` | drawing | `action`* (model_dimensions, center_marks, hole_callout, dimension, note), ... | `annotate_drawing` |
+| `table` | drawing | `type`* (general, bom, hole, revision, weldment_cut_list, weld, bend, punch, general_tolerance), `view`, `at`, `anchor`, `template`, plus per-type fields (see `describe_cad_ops`) | `ops/tables.py` |
 | `properties` | all | `properties`* `{name: value}`, `configuration` | `set_custom_properties` |
 | `export` | all | `formats`*, `path`* | `export_document` |
 | `scene` / `decal` / `render` | part, assembly | as the tools of the same name | `ops/rendering.py` |
@@ -206,6 +208,7 @@ execution: {stop_on_error: true, close_when_done: true, properties: true}
 | `save` | An explicit path; otherwise the layout decides. |
 | `number` | Force the sequence number. |
 | `drawing_of` | The model a drawing documents; views without `model` use it, and the drawing shares its number and name. |
+| `sheet` | Drawings: the `sheet` op's fields; the op runs before the plan's features. |
 | `properties` | Extra custom properties. |
 | `exports` | Formats (`STEP`, `PDF`, `DXF`, ...) written to `05_Exports/<FMT>/` with `_Rev<X>`. |
 | `keep_open` | Do not close after building. |

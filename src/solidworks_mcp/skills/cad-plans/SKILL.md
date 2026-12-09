@@ -56,7 +56,7 @@ verification: {rebuild: true, expect: {bodies: 1}}
 * Ops (37): sketch (with `constraints`/`dimensions`), extrude, cut, revolve, sweep, loft,
   rib, hole, fillet, chamfer, shell, pattern, plane, axis, point, dimension, edit,
   configuration, material, appearance, body_as_part, base_flange, edge_flange, hem,
-  sheet_metal, component, mate, explode, view, annotate, properties, save, export,
+  sheet_metal, component, mate, explode, sheet, view, annotate, table, properties, save, export,
   render, scene, decal, macro. Each one's fields: `describe_cad_ops`.
 * Standard holes (counterbore, countersink, tapped, slots; several positions): `hole_wizard` and
   `advanced_hole`. `browse_hole_wizard` lists standards, fastener types and sizes (also in
@@ -93,7 +93,7 @@ documents:
   then **closed** (unless `keep_open` or last) to keep memory free.
 * Document entry keys: `id`, `name`, `type`, `kind` (part/sheet_metal/weldment/purchased),
   `plan` or `plan_file`, `parameters`, `save` (explicit path), `number`, `drawing_of`,
-  `properties`, `exports`, `keep_open`, `after`, `for_each`.
+  `sheet` (a drawing's `sheet` op fields), `properties`, `exports`, `keep_open`, `after`, `for_each`.
 
 ## Generators (no copy-paste features)
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from itertools import count
 
-from .geometry import FakeBody
+from .geometry import FakeBody, FakeVertex
 
 _UNSET = object()
 _feature_ids = count(1)
@@ -935,3 +935,345 @@ def make_session(doc: FakeDoc | None = None, app: FakeApp | None = None, **confi
     session._revision = session._app.RevisionNumber
     session._year = enums.year_for_revision(session._revision)
     return session
+
+
+# ---------------------------------------------------------------------------
+# Drawings: sheets, views, tables
+# ---------------------------------------------------------------------------
+
+
+class FakeVertexBody(FakeBody):
+    """A body that also lists its vertices (``IBody2.GetVertices``): the distinct edge ends."""
+
+    def GetVertices(self):
+        seen, out = set(), []
+        for edge in self.edges:
+            for end in (edge.start, edge.end):
+                if end is not None and tuple(end) not in seen:
+                    seen.add(tuple(end))
+                    out.append(FakeVertex(end))
+        return tuple(out)
+
+
+class _FakePick:
+    """What ``SelectByID2`` selects in a drawing: a kind at a sheet position."""
+
+    SELECT_TYPES = {"VERTEX": 3, "EDGE": 1, "FACE": 2}
+
+    def __init__(self, kind: str, x: float, y: float):
+        self.kind, self.x, self.y = kind, x, y
+        self.type_code = self.SELECT_TYPES.get(kind, 0)
+
+
+class _ViewPick:
+    """The drawing view that every pick in it selects first (selection type 12)."""
+
+    type_code = 12
+
+
+class FakeDrawingSelectionManager(FakeSelectionManager):
+    def GetSelectedObjectType3(self, index, mark):
+        if 0 < index <= len(self.items):
+            return getattr(self.items[index - 1][0], "type_code", 0)
+        return 0
+
+
+class FakeDrawingExtension(FakeExtension):
+    """``SelectByID2`` by sheet position; a pick of a kind already selected there toggles it off."""
+
+    def SelectByID2(self, name, kind, x, y, z, append, mark, callout, option):
+        manager = self._doc.SelectionManager
+        if not append:
+            manager.items.clear()
+        if not manager.items:
+            manager.items.append((_ViewPick(), 0))
+        for item, _mark in list(manager.items):
+            if isinstance(item, _FakePick) and (item.kind, item.x, item.y) == (kind, x, y):
+                manager.items = [entry for entry in manager.items if entry[0] is not item]
+                return False
+        if (kind, round(x, 6), round(y, 6)) in self._doc.unpickable:
+            return False
+        manager.items.append((_FakePick(kind, x, y), mark))
+        return True
+
+
+class FakeAnnotation(FakeComObject):
+    def __init__(self, table):
+        super().__init__()
+        self.table = table
+
+    def GetName(self):
+        return self.table.name
+
+    def Select2(self, append, mark):
+        doc = self.table.doc
+        if not append:
+            doc.SelectionManager.items.clear()
+        doc.SelectionManager.items.append((self.table, mark))
+        return True
+
+
+class _OleShim:
+    """``table._oleobj_``: the dispatch-id property put the ops use for cell text."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def GetIDsOfNames(self, name):
+        return name
+
+    def Invoke(self, dispid, lcid, flags, want_result, *args):
+        if dispid != "Text" or flags != 4 or len(args) != 3:
+            raise FakeComError("Member not found.")
+        row, column, text = args
+        self.table.texts[(row, column)] = text
+
+
+class FakeTable(FakeComObject):
+    """An ``ITableAnnotation`` (and its subtypes) with ``RowCount`` / ``ColumnCount`` and cell text."""
+
+    def __init__(self, doc, kind: str, rows: int, columns: int, name: str | None = None):
+        super().__init__()
+        self.doc = doc
+        self.kind = kind
+        self.data_rows = rows
+        self.ColumnCount = columns
+        self.texts: dict[tuple[int, int], str] = {}
+        self.Title = ""
+        self.TitleVisible = False
+        self.name = name or f"DetailItem{len(doc.tables) + 1}"
+        self._oleobj_ = _OleShim(self)
+        doc.tables.append(self)
+
+    @property
+    def RowCount(self):
+        """A visible title is a row of its own (2023), shifting the data rows down."""
+        return self.data_rows + (1 if self.TitleVisible else 0)
+
+    def Text(self, row, column):
+        return self.texts.get((row, column), "")
+
+    def GetAnnotation(self):
+        return FakeAnnotation(self)
+
+
+class FakeSheet(FakeComObject):
+    """``ISheet``: ``GetProperties2`` = (paper, template, scale1, scale2, first angle, width, height, 1)."""
+
+    def __init__(self, doc, name: str = "Sheet1"):
+        super().__init__()
+        self.doc = doc
+        self.name = name
+        self.paper, self.template, self.scale1, self.scale2 = 8, 13, 2.0, 1.0
+        self.first_angle, self.width, self.height = False, 0.42, 0.297
+        self.template_name = "*.drt"
+        self.SheetFormatVisible = True
+
+    def GetName(self):
+        return self.name
+
+    def GetTemplateName(self):
+        return self.template_name
+
+    def GetSheetFormatName(self):
+        return "Sheet Format1"
+
+    def GetProperties2(self):
+        return (
+            float(self.paper), float(self.template), self.scale1, self.scale2,
+            1.0 if self.first_angle else 0.0, self.width, self.height, 1.0,
+        )  # fmt: skip
+
+    def InsertRevisionTable2(self, use_anchor, x, y, anchor, template, shape, auto_update):
+        return self.doc._make_table(
+            "revision", 2, 5, ("InsertRevisionTable2", use_anchor, x, y, anchor, template)
+        )
+
+    def InsertRevisionTable(self, use_anchor, x, y, anchor, template):
+        return self.doc._make_table(
+            "revision", 2, 5, ("InsertRevisionTable", use_anchor, x, y, anchor, template)
+        )
+
+
+class FakeView(FakeComObject):
+    """A drawing view (``IView``). The first view of a drawing is the sheet itself."""
+
+    def __init__(self, doc, name: str, model=None, *, position=(0.1, 0.15), scale=2.0, matrix=None):
+        super().__init__()
+        self.doc = doc
+        self.Name = name
+        self.ReferencedDocument = model
+        self.ReferencedConfiguration = "Default"
+        self.Position = tuple(position)
+        self.ScaleDecimal = scale
+        # model -> sheet: translation puts the model origin at ``position`` minus half the part
+        self.ModelToViewTransform = FakeTransform(
+            matrix or [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.02, 0.09, -0.008, scale, 0, 0, 0]
+        )
+        self.rows = {"bom": 2, "hole": None, "weldment_cut_list": 2, "weld": 1, "bend": 4, "punch": 3}
+        self.null = set()  # table kinds whose Insert call returns null
+
+    def GetNextView(self):
+        views = self.doc.views
+        index = views.index(self)
+        return views[index + 1] if index + 1 < len(views) else None
+
+    def GetTableAnnotations(self):
+        return tuple(self.doc.tables) if self is self.doc.views[0] and self.doc.tables else None
+
+    # -- tables ------------------------------------------------------------
+
+    def _insert(self, kind, call, columns=4, rows=None):
+        if kind in self.null:
+            return None
+        return self.doc._make_table(kind, rows if rows is not None else self.rows[kind], columns, call)
+
+    def InsertBomTable4(
+        self, use_anchor, x, y, anchor, bom_type, config, template, hidden, indented, detailed
+    ):
+        return self._bom("InsertBomTable4", use_anchor, x, y, anchor, bom_type, config, template)
+
+    def _bom(self, name, use_anchor, x, y, anchor, bom_type, config, template):
+        part = isinstance(self.ReferencedDocument, FakePart)
+        if part and bom_type != 1:
+            return None  # a part has no components: only "parts only" works (2023)
+        return self._insert("bom", (name, use_anchor, x, y, anchor, bom_type, config, template))
+
+    def InsertBomTable3(self, use_anchor, x, y, anchor, bom_type, config, template, hidden):
+        return self._bom("InsertBomTable3", use_anchor, x, y, anchor, bom_type, config, template)
+
+    def InsertHoleTable2(self, use_anchor, x, y, anchor, start, template):
+        picks = [
+            (item, mark) for item, mark in self.doc.SelectionManager.items if isinstance(item, _FakePick)
+        ]
+        datum = [item for item, mark in picks if mark == 1]
+        holes = [item for item, mark in picks if mark == 2]
+        if not datum:
+            return None
+        call = ("InsertHoleTable2", use_anchor, x, y, anchor, start, template)
+        table = self._insert("hole", call, rows=1 + len(holes))
+        table.picks = picks
+        return table
+
+    def InsertWeldmentTable(self, use_anchor, x, y, anchor, config, template):
+        if config == "Default":  # 2023: only the empty configuration name worked on a part
+            return None
+        return self._insert(
+            "weldment_cut_list", ("InsertWeldmentTable", use_anchor, x, y, anchor, config, template)
+        )
+
+    def InsertWeldTable(self, use_anchor, annotations, combine, x, y, anchor, config, template):
+        call = ("InsertWeldTable", use_anchor, x, y, anchor, config, template)
+        if "weld" in self.null:
+            return False
+        self._insert("weld", call)
+        return True  # 2023 returns True whether or not there are welds
+
+    def InsertBendTable(self, use_anchor, x, y, anchor, start, template):
+        if not template:
+            return None  # an empty template returns null (2023)
+        return self._insert("bend", ("InsertBendTable", use_anchor, x, y, anchor, start, template))
+
+    def InsertPunchTable(self, use_anchor, x, y, anchor, start, template):
+        return self._insert("punch", ("InsertPunchTable", use_anchor, x, y, anchor, start, template))
+
+
+class FakeDrawingDoc(FakeDoc):
+    """``IDrawingDoc``: sheets (``SetupSheet6`` / ``NewSheet4``...), views and table inserts.
+
+    ``self.views[0]`` is the sheet view; ``add_view`` appends a model view. Every table made is in
+    ``self.tables`` with the call that made it in ``table.call``.
+    """
+
+    DOC_TYPE = 3
+
+    def __init__(self, title: str = "Drawing1", **kwargs):
+        super().__init__(title, default_planes=False, **kwargs)
+        self.SelectionManager = FakeDrawingSelectionManager()
+        self.Extension = FakeDrawingExtension(self)
+        self.sheets: list[FakeSheet] = [FakeSheet(self)]
+        self.current = self.sheets[0]
+        self.tables: list[FakeTable] = []
+        self.unpickable: set[tuple] = set()
+        self.views: list[FakeView] = [FakeView(self, "Sheet1")]
+
+    def add_view(self, model, name: str | None = None, **kwargs) -> FakeView:
+        view = FakeView(self, name or f"Drawing View{len(self.views)}", model, **kwargs)
+        self.views.append(view)
+        return view
+
+    def _make_table(self, kind, rows, columns, call) -> FakeTable:
+        table = FakeTable(self, kind, rows, columns)
+        table.call = call
+        return table
+
+    # -- sheets ------------------------------------------------------------
+
+    def GetFirstView(self):
+        return self.views[0]
+
+    def GetCurrentSheet(self):
+        return self.current
+
+    def GetSheetNames(self):
+        return tuple(sheet.name for sheet in self.sheets)
+
+    def GetSheetCount(self):
+        return len(self.sheets)
+
+    def ActivateSheet(self, name):
+        for sheet in self.sheets:
+            if sheet.name == name:
+                self.current = sheet
+                return True
+        return False
+
+    def _apply(self, sheet, name, paper, template, s1, s2, first, template_name, width, height):
+        sheet.name, sheet.paper, sheet.template = name, paper, template
+        sheet.scale1, sheet.scale2, sheet.first_angle = s1, s2, first
+        sheet.width, sheet.height = width, height
+        sheet.template_name = "" if template == 13 else (template_name or f"<standard {paper}>.slddrt")
+        return True
+
+    def SetupSheet6(self, name, paper, template, s1, s2, first, template_name, w, h, view, notes, *zones):
+        return self._apply(self.current, name, paper, template, s1, s2, first, template_name, w, h)
+
+    def SetupSheet5(self, name, paper, template, s1, s2, first, template_name, w, h, view, notes):
+        return self._apply(self.current, name, paper, template, s1, s2, first, template_name, w, h)
+
+    def SetupSheet4(self, name, paper, template, s1, s2, first, template_name, w, h, view):
+        return self._apply(self.current, name, paper, template, s1, s2, first, template_name, w, h)
+
+    def SetupSheet3(self, name, paper, template, s1, s2, first, template_name, w, h):
+        return self._apply(self.current, name, paper, template, s1, s2, first, template_name, w, h)
+
+    def _new(self, name, paper, template, s1, s2, first, template_name, width, height):
+        if any(sheet.name == name for sheet in self.sheets):
+            return False
+        sheet = FakeSheet(self, name)
+        self.sheets.append(sheet)
+        self.current = sheet
+        return self._apply(sheet, name, paper, template, s1, s2, first, template_name, width, height)
+
+    def NewSheet4(self, name, paper, template, s1, s2, first, template_name, w, h, view, *zones):
+        return self._new(name, paper, template, s1, s2, first, template_name, w, h)
+
+    def NewSheet3(self, name, paper, template, s1, s2, first, template_name, w, h, view):
+        return self._new(name, paper, template, s1, s2, first, template_name, w, h)
+
+    def NewSheet2(self, name, paper, template, s1, s2, first, template_name, w, h):
+        return self._new(name, paper, template, s1, s2, first, template_name, w, h)
+
+    # -- tables on the drawing ------------------------------------------------
+
+    def InsertTableAnnotation2(self, use_anchor, x, y, anchor, template, rows, columns):
+        return self._make_table(
+            "general", rows, columns, ("InsertTableAnnotation2", use_anchor, x, y, anchor, template)
+        )
+
+    def EditDelete(self):
+        for entity, _mark in list(self.SelectionManager.items):
+            if isinstance(entity, FakeTable) and entity in self.tables:
+                self.tables.remove(entity)
+        self.SelectionManager.items.clear()
+        return True
