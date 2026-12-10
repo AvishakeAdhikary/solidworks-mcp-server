@@ -26,6 +26,8 @@ Plan and project syntax: `cad-plans` skill. Fields:
 * **Fully define each rigid part with mates**, usually three: a `concentric` (shaft or pin
   in bore), a `coincident` (seating face on face, `alignment: anti_aligned` for opposed
   faces) and one rotation lock (`coincident` or `parallel` of two flat faces, or `angle`).
+  List the seating `coincident` before the `concentric`: mates solve in order, and a
+  concentric solved first can fix the axis the wrong way round (error 51 on the seat).
   Leave a degree of freedom free only where the user wants motion (a hinge, a slide).
 * Spacing comes from `distance` / `angle` mates, never from moving a component.
 * Mechanisms use mechanical mates (`gear`, `rack_pinion`, `screw`, `cam`, `slot`, `hinge`)
@@ -70,8 +72,8 @@ Plan and project syntax: `cad-plans` skill. Fields:
    document: {type: assembly, mode: active}
    units: mm
    features:
-     - {id: Pin_In_Bore, op: mate, type: concentric, entities: [{component: "Pin-1", index: 0}, {component: "Base_Plate-1", index: 6}]}
      - {id: Pin_Seated, op: mate, type: coincident, alignment: anti_aligned, entities: [{component: "Pin-1", index: 1}, {component: "Base_Plate-1", index: 1}]}
+     - {id: Pin_In_Bore, op: mate, type: concentric, entities: [{component: "Pin-1", index: 0}, {component: "Base_Plate-1", index: 6}]}
      - {id: Pin_Clocked, op: mate, type: parallel, entities: [{component: "Pin-1", index: 3}, {component: "Base_Plate-1", index: 2}]}
    ```
 

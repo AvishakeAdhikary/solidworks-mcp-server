@@ -33,6 +33,30 @@ Status key:
 | Render | `render` (new) | settings, preview, final (job), status, cancel | `GetRayTraceRenderer(1)`, `IRayTraceRendererOptions`, `RenderToFile`, `InvokeFinalRender`, `AbortFinalRender` | `test_rendering.py` | `UNSUPPORTED_CAPABILITY` live-verified on 2023 without PhotoView 360 (`GetRayTraceRenderer(1)` is null); rendering itself not run (PhotoView 360 is not installed on the test machine); PhotoView 360 ends at 2023 SP5 |
 | Add-ins | `add_addin`, `remove_addin` (new), `get_solidworks_info` | load, unload, read-only listing | `LoadAddIn`, `UnloadAddIn`, `GetAddInObject`; registry read only | `test_addins.py`, `test_live_fixes_2023.py` | live-verified on 2023 (load by title, GUID and DLL path; unload; `REQUIRES_USER_ACTION` refusals change nothing) |
 
+## Arsenal extension (CAD-plan ops)
+
+All are DSL ops (`execute_cad_plan`); catalogs are read-only tools usable in `run_batch`. Every
+row ran live on SolidWorks 2023 SP5 through `tests/integration/test_arsenal_live.py`, most through
+a whole plan.
+
+| Capability | Ops / tools | API route | Status on 2023 SP5 |
+|---|---|---|---|
+| Reference planes | `plane` with `type` (offset, angle, parallel, perpendicular, midplane, three_point, normal_to_curve, tangent, live_section) | `InsertRefPlane` constraint bits, marks 0/1/2 (`ensure_last_mark` works around a `Select4` mark bug); `InsertLiveSectionPlane` | live-verified, every type |
+| Axes, points, coordinate systems | `axis`, `point`, `coordinate_system` | `InsertAxis2`, `InsertReferencePoint`, `InsertCoordinateSystem`, `CreateCoordinateSystemUsingNumericalValues` | live-verified |
+| 3D sketches | `sketch3d` (line, centerline, point, 3-point arc, spline, polyline, fillet) | `Insert3DSketch`, `CreateLine`/`Create3PointArc`/`CreateSpline3`/`CreateFillet` with z | live-verified |
+| Hole Wizard | `hole_wizard` (all 9 types, several positions), `browse_hole_wizard` | `CreateDefinition(swFmHoleWzd)` → `InitializeHole` → `CreateFeature`; slots via `HoleWizard5`; positions set in the hole sketch | live-verified (fit applies to clearance holes only; `thread_class` does not stick) |
+| Advanced Hole | `advanced_hole` | `CreateAdvancedHoleElementData` → `AdvancedHole2` | fails on 2023: elements accepted, no feature created; `ADVANCED_HOLE_FAILED` |
+| Drawing sheets | `sheet` (A3 ISO first-angle default, A4–A0, ANSI A–E, custom), `list_drawing_resources` | `SetupSheet6` → `5` → `4`, `NewSheet4`, `SheetFormatVisible` | live-verified |
+| Drawing tables | `table` (general, hole, BOM, revision, weldment cut list, weld, bend, punch, general tolerance) | `InsertTableAnnotation2`, `InsertBomTable4`, `InsertHoleTable2`, `InsertRevisionTable2`, `InsertWeldmentTable`, `InsertWeldTable`, `InsertBendTable`, `InsertPunchTable` | live-verified for general, BOM, revision, hole, bend; weld, punch and cut list checked on their failure paths only; general tolerance is an ISO 2768 general table (the native table needs Excel) |
+| Weldments | `structural_member`, `weldment_trim`, `end_cap`, `weld_bead`, `browse_weldment_profiles` | `InsertWeldmentFeature`, `CreateStructuralMemberGroup` → `InsertStructuralWeldment5`, `InsertWeldmentTrimFeature2`, `InsertEndCapFeature3`, `InsertCosmeticWeldBead` | live-verified; every trim needs a boundary; bead `sides: both` and `intermittent` are not applied (warning) |
+| Gusset | `gusset` | `InsertGussetFeature3` → `2` → `1` | fails on 2023: no feature; `WELDMENT_FAILED` |
+| Toolbox fasteners | `fastener`, `browse_toolbox`, `addin` | `swbrowser.sldedb` (read-only) → master part → sized configuration in a copy next to the assembly → `AddComponent5` | live-verified (ISO M8 bolt, nut, washer through a plan); the shared library is never written; the Toolbox add-in exposes no sizing API |
+| Curves | `curve` (xyz_points, reference_points, helix, spiral, split_line, projected, composite) | `InsertCurveFile*`, `InsertHelix`, `InsertSplitLineProject`/`Sil`, `InsertProjectedSketch2`, `InsertCompositeCurve`; sweeps accept a curve path | live-verified except the intersection split line (no feature on 2023); reference_points is an XYZ curve through the points' coordinates (no API for the linked feature) |
+| Surfaces | `surface` (15 types), `surface_edit` (8 edits), `thicken` | `FeatureExtruRefSurface3`, `FeatureRevolve2`, `InsertSweepSurface3`, `InsertLoftRefSurface2`, `InsertNetBlend2`, `InsertFillSurface2`, `InsertPlanarRefSurface`, `InsertOffsetSurface`, `InsertRadiateSurface`, `InsertMidSurface`, `InsertFlattenSurface2`, `InsertExtendSurface`, `InsertSewRefSurface`, `InsertDeleteFace2`, `InsertFeatureReplaceFace`, `InsertDeleteHoleForSurface`, `InsertCutSurface`, `FeatureBossThicken`/`FeatureCutThicken` | live-verified except ruled, trim and untrim (no feature on 2023, `SURFACE_FAILED`); freeform and parting are untested; from_mesh is unsupported |
+
+Every new op checks the created feature with `IFeature.GetErrorCode2` and deletes a feature in
+error instead of reporting success.
+
 ## Existing functionality reused, not duplicated
 
 | Need | Reused |
@@ -48,8 +72,6 @@ Status key:
 
 ## Gaps
 
-* DSL ops for hole, pattern and reference plane are not implemented. The individual tools cover
-  them.
 * Slot constraint mode, rack-pinion diameter type and screw revolution type are not exposed,
   because their enum values are unconfirmed.
 * Hem type tokens and the feature-type tokens used by the definition adapters are not confirmed

@@ -1770,3 +1770,80 @@ def test_surface_ops_through_a_plan_extrude_and_thicken(server):
         assert bodies["body_count"] >= 1, bodies
     finally:
         server.close_document(save=False, close_all=True)
+
+
+PIN = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: Pin_Sketch, op: sketch, plane: top, entities: [{type: circle, cx: 0, cy: 0, radius: 5}]}
+  - {id: Pin, op: extrude, profile: Pin_Sketch, depth: 30}
+"""
+
+
+def _face(faces, predicate):
+    found = [f for f in faces if predicate(f)]
+    assert found, faces
+    return found[0]["i"]
+
+
+def test_mate_first_assembly_as_the_skill_describes(server, tmp_path):
+    """One grounded component, a floating one, faces in one run_batch, then mates."""
+    plate = _save_part(server, PLATE, tmp_path / "plate.sldprt").replace("\\", "/")
+    pin = _save_part(server, PIN, tmp_path / "pin.sldprt").replace("\\", "/")
+    call(server.close_document, save=False, close_all=True)
+    place = f"""
+version: 1
+document: {{type: assembly, mode: new, name: Pin_Joint}}
+units: mm
+features:
+  - {{id: Base_Plate_1, op: component, file: "{plate}", fixed: true}}
+  - {{id: Pin_1, op: component, file: "{pin}", position: [40, 30, 60], fixed: false}}
+"""
+    try:
+        placed = call(server.execute_cad_plan, plan=place)
+        assert placed["status"] == "done", placed
+        names = placed["features"]
+        plate_name, pin_name = names["Base_Plate_1"], names["Pin_1"]
+        batch = json.loads(
+            server.run_batch(
+                calls=[
+                    {
+                        "id": "plate",
+                        "tool": "analyze_assembly",
+                        "args": {"analysis_type": "faces", "component": plate_name},
+                    },
+                    {
+                        "id": "pin",
+                        "tool": "analyze_assembly",
+                        "args": {"analysis_type": "faces", "component": pin_name},
+                    },
+                ]
+            )
+        )
+        assert batch["ok"], batch
+        results = {r["id"]: r["data"]["faces"] for r in batch["results"]}
+        bore = _face(results["plate"], lambda f: f.get("cylindrical") and abs(f["radius"] - 0.005) < 1e-6)
+        seat = _face(results["plate"], lambda f: f.get("planar") and f.get("normal") == [0, 0, 1])
+        shank = _face(results["pin"], lambda f: f.get("cylindrical"))
+        end = _face(results["pin"], lambda f: f.get("planar"))
+        mates = f"""
+version: 1
+document: {{type: assembly, mode: active}}
+units: mm
+features:
+  - {{id: Pin_Seated, op: mate, type: coincident, alignment: anti_aligned, entities: [{{component: "{pin_name}", index: {end}}}, {{component: "{plate_name}", index: {seat}}}]}}
+  - {{id: Pin_In_Bore, op: mate, type: concentric, entities: [{{component: "{pin_name}", index: {shank}}}, {{component: "{plate_name}", index: {bore}}}]}}
+"""
+        mated = json.loads(server.execute_cad_plan(plan=mates))
+        assert mated["status"] == "done", json.dumps(
+            {k: mated.get(k) for k in ("status", "error", "steps", "failed", "features")}, default=str
+        )[:4000]
+        diagnostics = call(server.analyze_assembly, analysis_type="mate_diagnostics")["data"]
+        assert diagnostics["status_counts"]["ok"] == 2, diagnostics
+        assert diagnostics["rebuild_errors"] == 0, diagnostics
+        components = call(server.analyze_assembly, analysis_type="components")["data"]["components"]
+        assert [c["fixed"] for c in components].count(True) == 1, components
+    finally:
+        server.close_document(save=False, close_all=True)

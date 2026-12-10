@@ -139,3 +139,23 @@ API routes by release for the new capabilities:
 
 The runtime checks whether `CreateMateData` or `CreateDefinition` returns null. It does not gate
 on the year.
+
+## Arsenal extension: what 2023 SP5 showed
+
+The reference-geometry, Hole Wizard, drawing-sheet and table, weldment, Toolbox, curve and
+surface ops were probed and run live on SolidWorks 2023 SP5 only. Each call tries the newest
+API form first and falls back to older ones (`SetupSheet6` → `5` → `4`, `InsertBomTable4` → `3`,
+`InsertStructuralWeldment5` → `4`, `InsertGussetFeature3` → `2` → `1`), and enum values are read
+from the installed type library. Other releases are `compatible`, not `verified`.
+
+| Area | Observed on 2023 | Handling |
+|---|---|---|
+| Selection marks | `Select4` with a `SelectData` mark of 1 selected with mark 0. | `selection.ensure_last_mark` re-marks through `SetSelectedObjectMark`. |
+| Zero-argument members | `InsertCurveFileBegin`, `CreateStructuralMemberGroup`, `InsertDeleteHoleForSurface` and others run on attribute access under late binding. | Called through `compat.pm` / `invoke_first`. |
+| Hole Wizard values | `HoleWizard5` with zero values cuts 50.8 mm counterbores and taps. | `InitializeHole` loads the table values; the tap depth is written back through `ModifyDefinition`. |
+| Weldment trim | Mitre and butt trims without a boundary fail with error 51. | Plans require a boundary for every trim type. |
+| Weld bead options | `ModifyDefinition` on a bead returns False. | Sides and intermittent come back as a warning. |
+| Mid surface | `InsertMidSurfaceExt` makes an empty feature. | `InsertMidSurface(body, doc, 0.5, True)`; it mid-surfaces the whole body. |
+| Boundary surface | No boundary-surface call; `InsertNetBlend2` type 2 is the Boundary Surface. | Used for `surface type: boundary`. |
+| Not creatable through the API | Advanced Hole, gusset, intersection split line, ruled surface, surface trim and untrim. | Implemented to the documented API; they raise a clear error and their live tests skip with the reason. |
+

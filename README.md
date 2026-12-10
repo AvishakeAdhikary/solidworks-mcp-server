@@ -31,6 +31,11 @@ automatically at connect time (see [Version support](#version-support)).
 * **eight workflow skills**, delivered to every client: as Skills over MCP, as native
   skills for Claude Code and Codex, as `/mcp__solidworks__<skill>` slash commands, and
   through `get_skill` ([docs/agent-workflows.md](docs/agent-workflows.md));
+* reference geometry of every type, 3D sketches, Hole Wizard holes, curves, surfaces,
+  weldments, Toolbox fasteners, and drawing sheets and tables (BOM, hole, revision, cut list
+  ...), each a plan op, with read-only catalogs (`browse_toolbox`, `browse_hole_wizard`,
+  `browse_weldment_profiles`, `list_drawing_resources`) so names are looked up, not guessed
+  ([docs/capability-matrix.md](docs/capability-matrix.md));
 * mechanical mates, exploded views, appearances, scenes, decals, PhotoView 360 rendering and
   add-in loading.
 
@@ -311,10 +316,19 @@ uv run python -c "import asyncio; from solidworks_mcp.server import mcp; print(l
 
 ### Skills in every client
 
-The eight workflow skills (`cad-plans`, `part-design`, `assembly-integration`,
-`drawing-release`, `quality-validation`, `manufacturing-review`, `cad-administration`,
-`weldment-frames`)
-reach the model however the client consumes them:
+The eight skills are organised the way a company divides the work, one skill per role, in
+department folders under `src/solidworks_mcp/skills/`:
+
+| Department | Skills |
+|---|---|
+| Foundation | `cad-plans`: the plan language every role uses |
+| Engineering | `part-design`, `assembly-integration` (mate-first assembly), `weldment-frames` |
+| Documentation | `drawing-release` |
+| Manufacturing | `manufacturing-review` |
+| Quality | `quality-validation` |
+| Administration | `cad-administration` |
+
+Skill names stay flat, and they reach the model however the client consumes them:
 
 | Client | How the skills arrive |
 |---|---|
@@ -686,9 +700,6 @@ src/solidworks_mcp/
   names every signature tried, which is the information needed to add one.
 - **CAD operations are not transactional.** A batch of sketch entities that fails
   partway leaves the earlier entities in place; the error reports how many were created.
-- **Second-direction linear patterns** are passed through to the API but the direction-2
-  reference entity is not wired, so `count2` may not take effect on all builds. Compose
-  a grid as a pattern of a pattern instead.
 - Live COM behaviour has been directly exercised only against SolidWorks 2023; other
   supported years (2018-2027) rely on stable COM interfaces plus runtime constant
   verification rather than direct testing. The compatibility layer is designed to
@@ -699,7 +710,13 @@ src/solidworks_mcp/
   set. These return `UNSUPPORTED_CAPABILITY` (the hinge is removed rather than left wrong).
   PhotoView 360 rendering was not run (not installed on the test machine). See
   [docs/capability-matrix.md](docs/capability-matrix.md).
-- **No API exists** for creating vents, for path mates through `CreateMateData`, for
+- **Not created by SolidWorks 2023 through its API:** Advanced Hole, gusset, the intersection
+  split line, ruled surfaces, and surface trim and untrim. These ops are implemented to the
+  documented API and fail with a clear error (`ADVANCED_HOLE_FAILED`, `WELDMENT_FAILED`,
+  `CURVE_FAILED`, `SURFACE_FAILED`); weld-bead `sides: both` and `intermittent` are not applied
+  (the result carries a warning).
+- **No API exists** for creating vents, for a curve linked to reference points, for a surface
+  from a mesh, for path mates through `CreateMateData`, for
   deleting an empty exploded view, or for setting a camera's field of view. These return
   `UNSUPPORTED_CAPABILITY` or say what remains.
 - **PhotoView 360 ended with SolidWorks 2023 SP5.** On 2024+ `render` reports
