@@ -52,9 +52,11 @@ class SkillResult:
 
 def bundled() -> dict[str, dict[str, bytes]]:
     """``{skill name: {relative path: bytes}}`` from the package."""
+    from ..skills import skill_directories
+
     root = Path(__file__).resolve().parent.parent / "skills"
     out: dict[str, dict[str, bytes]] = {}
-    for skill_dir in sorted(p for p in root.iterdir() if (p / "SKILL.md").is_file()):
+    for _department, skill_dir in skill_directories(root):
         files = {}
         for path in sorted(skill_dir.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:

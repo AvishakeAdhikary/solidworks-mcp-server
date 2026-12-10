@@ -53,30 +53,33 @@ verification: {rebuild: true, expect: {bodies: 1}}
 ```
 
 * Expressions: `$width / 2 + 1`, unit suffixes `"5in"`. `after: [ids]` forces order.
-* Ops: sketch (with `constraints`/`dimensions`), extrude, cut, revolve, sweep, loft,
-  rib, hole, fillet, chamfer, shell, pattern, plane, axis, point, coordinate_system, sketch3d,
-  curve, surface, surface_edit, thicken, dimension, edit,
-  configuration, material, appearance, body_as_part, base_flange, edge_flange, hem,
-  sheet_metal, component, fastener, mate, explode, sheet, view, annotate, table, properties, save, export,
-  render, scene, decal, macro, addin. Each one's fields: `describe_cad_ops`.
-* Standard holes (counterbore, countersink, tapped, slots; several positions): `hole_wizard` and
-  `advanced_hole`. `browse_hole_wizard` lists standards, fastener types and sizes (also in
-  `run_batch`); `references/hole-ops.md` has the fields.
-* Curves (one `curve` op: xyz_points, reference_points, helix, spiral, split_line, projected,
-  composite): `references/curve-ops.md` has the fields; a helix or composite curve's id is a
-  sweep `path`.
-* Surfaces (`surface` with a `type`, `surface_edit`, `thicken`): `references/surface-ops.md` has the
-  fields; sew with `surface_edit` `type: knit`, then `thicken`. A surface fillet is `fillet` with faces.
-* Welded frames (`structural_member`, `weldment_trim`, `end_cap`, `gusset`, `weld_bead`): follow the
-  `weldment-frames` skill. `browse_weldment_profiles` lists profiles; `references/weldment-ops.md`
-  has the fields.
-* **Never model fasteners.** Bolts, screws, nuts, washers and pins come from the Toolbox: call
-  `browse_toolbox` (also in `run_batch`), then add a `fastener` op to the assembly plan and
-  `mate` it by id. Likewise use the `browse_*` tools (`browse_toolbox`, `browse_hole_wizard`,
-  `browse_weldment_profiles`, `list_drawing_resources`) before writing any `standard`, `size`,
-  `profile_type` or template string; never guess them.
-* `addin` loads an add-in (Toolbox, Weldments) at the start of a plan. They also load on
-  demand when an op needs them.
+
+## Op index
+
+Fields come from `describe_cad_ops(ops=[...])` (one call for all the ops you need) or the
+reference file, read with `get_skill("cad-plans", file="references/<file>")`.
+
+| Job | Ops | Reference | Look names up first |
+|---|---|---|---|
+| Solid features | sketch, extrude, cut, revolve, sweep, loft, rib, hole, fillet, chamfer, shell, pattern, dimension, edit, configuration, material, appearance, body_as_part | part-ops.md | |
+| Standard holes | hole_wizard, advanced_hole | hole-ops.md | `browse_hole_wizard` |
+| Reference geometry, 3D paths | plane, axis, point, coordinate_system, sketch3d | reference-ops.md | |
+| Curves (helix, split line, composite path ...) | curve | curve-ops.md | |
+| Surfaces | surface, surface_edit, thicken | surface-ops.md | |
+| Sheet metal | base_flange, edge_flange, hem, sheet_metal | sheet-metal-ops.md | |
+| Welded frames | structural_member, weldment_trim, end_cap, gusset, weld_bead | weldment-ops.md | `browse_weldment_profiles` |
+| Assemblies | component, fastener, mate, explode | assembly-ops.md | `browse_toolbox` |
+| Drawings | sheet, view, annotate, table | drawing-ops.md | `list_drawing_resources` |
+| Properties, output, automation | properties, save, export, render, scene, decal, macro, addin | output-ops.md | |
+
+* **Never model a standard part.** Bolts, screws, nuts, washers and pins are `fastener` ops
+  from the Toolbox; standard holes are `hole_wizard`; frame members are weldment profiles.
+* **Never guess a catalog string.** `standard`, `size`, `profile_type`, `format` and
+  `template` values come from the `browse_*` / `list_*` tools above, all levels in one
+  `run_batch`.
+* Add-ins (Toolbox, Weldments) load on demand; `addin` loads one explicitly.
+* Each role skill (part-design, assembly-integration, weldment-frames, drawing-release ...)
+  adds that job's workflow on top of this language.
 
 ## A project (several documents, one call)
 
@@ -142,9 +145,8 @@ copy differs (sizes, positions computed from `$i`).
 * Faces and edges are chosen by meaning: `{of: Base_Plate, select: front}`,
   `{of: Base_Plate, type: circular, radius: 3, count: all}`. Full table:
   `get_skill("cad-plans", file="references/selectors.md")`.
-* Mates take face indices. Get every component's faces in **one**
-  `run_batch` of `analyze_assembly(analysis_type="faces", component=...)` calls. Then add the
-  mates to the plan and resume, or run them as a second plan.
+* Mates take face indices: one `run_batch` of `analyze_assembly(analysis_type="faces")` per
+  component, then the mates as a second plan (`assembly-integration` skill).
 * A selector or verification failure returns `error.hint`; follow it, don't guess.
 
 ## run_batch (reads and leftovers)
@@ -166,8 +168,8 @@ An argument written as `{"$ref": "mass.data.<key>"}` takes the value from an ear
 * Plans and projects run one at a time per server. Other agents' recently used
   documents are never closed.
 
-## Last resort: execute_python
+## Last resort
 
-Only for an API call no op or tool reaches (state the gap first). It runs arbitrary code
-in the server with no validation, checkpoint, rollback or resume. Keep it to the gap,
-use the `compat` helpers, and report exactly what it changed.
+`execute_python` only for an API call no op or tool reaches; state the gap first. It runs
+arbitrary code with no validation, checkpoint, rollback or resume. Keep it to the gap, use
+the `compat` helpers, and report exactly what it changed.

@@ -758,7 +758,8 @@ def test_the_reference_file_is_generated():
     from pathlib import Path
 
     text = (
-        Path(__file__).resolve().parents[1] / "src/solidworks_mcp/skills/cad-plans/references/surface-ops.md"
+        Path(__file__).resolve().parents[1]
+        / "src/solidworks_mcp/skills/foundation/cad-plans/references/surface-ops.md"
     ).read_text(encoding="utf-8")
     for heading in ("## `surface`", "## `surface_edit`", "## `thicken`"):
         assert heading in text

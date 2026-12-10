@@ -106,7 +106,7 @@ EIGHT = {
 
 
 def _skill_files():
-    return sorted(SKILLS_DIR.glob("*/SKILL.md")) + sorted(SKILLS_DIR.glob("*/references/*.md"))
+    return sorted(SKILLS_DIR.glob("*/*/SKILL.md")) + sorted(SKILLS_DIR.glob("*/*/references/*.md"))
 
 
 def test_catalog_has_the_eight_skills():
@@ -120,7 +120,7 @@ def test_every_skill_file_is_at_most_200_lines(path):
 
 @pytest.mark.parametrize("name", sorted(EIGHT))
 def test_skills_route_dsl_first_and_python_last(name):
-    text = (SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+    text = next(SKILLS_DIR.glob(f"*/{name}/SKILL.md")).read_text(encoding="utf-8")
     routing = text[text.index("## Routing") :]
     routing = routing[: routing.index("\n## ", 1)]
     steps = re.findall(r"^\d\. (.+)$", routing, flags=re.MULTILINE)
@@ -181,7 +181,7 @@ def test_skill_references_are_generated_from_the_registry():
 
 
 def _yaml_blocks():
-    for path in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+    for path in sorted(SKILLS_DIR.glob("*/*/SKILL.md")):
         text = path.read_text(encoding="utf-8")
         for index, block in enumerate(re.findall(r"```yaml\n(.*?)```", text, flags=re.DOTALL)):
             if block.startswith("version: 1") and "..." not in block and "plan_file" not in block:

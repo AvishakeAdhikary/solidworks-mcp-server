@@ -78,7 +78,12 @@ Keep the distinctions:
   itself. Documents with unsaved changes need the user's approval
   (`state.memory.needs_confirmation`).
 
-## Last resort: execute_python
+## Hand-offs
 
-Only for a measurement no analysis tool provides. Keep it read-only, name the gap, and
-report the script's exact query. It runs with server privileges and no rollback.
+Failures go back to the design owner (`part-design`, `assembly-integration`, `weldment-frames`) or
+to `drawing-release`, with the measured evidence.
+
+## Last resort
+
+`execute_python` only for a measurement no analysis tool provides; keep it read-only; name the gap first and report exactly what
+ran. It runs with server privileges and has no checkpoint, rollback or resume.

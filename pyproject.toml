@@ -45,7 +45,7 @@ solidworks-mcp = "solidworks_mcp.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"solidworks_mcp.skills" = ["*/SKILL.md", "*/references/*.md"]
+"solidworks_mcp.skills" = ["*/*/SKILL.md", "*/*/references/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

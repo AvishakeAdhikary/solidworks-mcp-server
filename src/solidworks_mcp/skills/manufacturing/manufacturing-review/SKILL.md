@@ -66,8 +66,12 @@ alone:
 * Hand unresolved requirements to the design engineer (`part-design`), and drawing
   changes to `drawing-release`.
 
-## Last resort: execute_python
+## Hand-offs
 
-Only for a custom read-only inspection no analysis tool provides (e.g. a draft-angle
-scan). Name the gap, keep it read-only, and report the exact query. It runs with server
-privileges and has no rollback.
+Design changes go back to `part-design` (or `weldment-frames`, `assembly-integration`); drawing
+changes to `drawing-release`.
+
+## Last resort
+
+`execute_python` only for a custom read-only inspection no tool provides (a draft-angle scan); keep it read-only; name the gap first and report exactly what
+ran. It runs with server privileges and has no checkpoint, rollback or resume.

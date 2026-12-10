@@ -10,6 +10,7 @@ venv/
 
 # Runtime artefacts
 *.log
+*.log.[0-9]*
 src/solidworks_mcp/solidworks_mcp.json
 src/solidworks_mcp/*.log
 

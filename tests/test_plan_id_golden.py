@@ -40,7 +40,7 @@ def plan_ids() -> dict[str, str]:
     for path in sorted((ROOT / "examples" / "plans").glob("*.yaml")):
         report = dsl.inspect(str(path))
         out[f"examples/{path.name}"] = report.get("plan_id") or report.get("project_id")
-    for path in sorted((ROOT / "src" / "solidworks_mcp" / "skills").glob("*/SKILL.md")):
+    for path in sorted((ROOT / "src" / "solidworks_mcp" / "skills").glob("*/*/SKILL.md")):
         text = path.read_text(encoding="utf-8")
         for index, block in enumerate(re.findall(r"```yaml\n(.*?)```", text, flags=re.DOTALL)):
             if block.startswith("version: 1") and "..." not in block and "plan_file" not in block:

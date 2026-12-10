@@ -1,6 +1,6 @@
 ---
 name: part-design
-description: Design and modify SolidWorks parts from engineering requirements in one CAD plan. Use for sketches, extrudes, holes, patterns, fillets, shells, sweeps, lofts, reference geometry, sheet metal, materials, dimensions, configurations and verified saves.
+description: Design and modify SolidWorks parts from engineering requirements in one CAD plan, as a design engineer does - sketches, features, Hole Wizard holes, patterns, reference geometry, curves, surfaces, sheet metal, materials, configurations and verified saves. Use for any part modeling or part change.
 ---
 
 # Part design
@@ -32,7 +32,10 @@ Put every driving value in `parameters`, so a revision is a one-line change.
 2. Base feature: `extrude`, `revolve`, `sweep` or `loft`.
 3. Secondary features on faces chosen by selectors: `{of: Base_Plate, select: front}`.
    Never use guessed indices.
-4. `hole` features, then `pattern` (linear, circular or mirror) for repeats.
+4. Holes: `hole_wizard` for anything that takes a fastener or a tap (clearance, counterbore,
+   countersink, tapped, slots; every position in one op's `at`), with standard, fastener
+   type and size from `browse_hole_wizard`. Plain `hole` only for a non-standard bore.
+   `pattern` (linear, circular or mirror) for repeated features.
 5. Fillets and chamfers last, so edge selections stay stable.
 6. `shell`, `material`, `appearance`, `properties`.
 
@@ -42,15 +45,14 @@ Put every driving value in `parameters`, so a revision is a one-line change.
 version: 1
 document: {type: part, mode: new, name: Motor_Bracket}
 units: mm
-parameters: {width: 100, depth: 60, t: 6, hole_d: 6.6, pitch: 40}
+parameters: {width: 100, depth: 60, t: 6}
 features:
   - id: Bracket_Sketch
     op: sketch
     plane: front
     entities: [{type: rectangle, x1: 0, y1: 0, x2: $width, y2: $depth}]
   - {id: Bracket_Plate, op: extrude, profile: Bracket_Sketch, depth: $t}
-  - {id: Mount_Hole, op: hole, on: {of: Bracket_Plate, select: front}, at: [10, 10, $t], diameter: $hole_d, through_all: true}
-  - {id: Mount_Hole_Pattern, op: pattern, type: linear, features: [Mount_Hole], count: 3, spacing: $pitch}
+  - {id: Mount_Holes, op: hole_wizard, type: hole, on: {of: Bracket_Plate, select: front}, at: [[10, 10, $t], [50, 10, $t], [90, 10, $t]], standard: ISO, fastener: ScrewClearances, size: M6, fit: normal, end: through_all}
   - {id: Bracket_Fillets, op: fillet, radius: 4, edges: {of: Bracket_Plate, type: straight, direction: z, count: all}}
   - {id: Bracket_Material, op: material, material: "6061 Alloy"}
   - {id: Bracket_Properties, op: properties, properties: {Description: Motor bracket, Material: "6061 Alloy"}}
@@ -146,8 +148,12 @@ Descriptive PascalCase ids become tree names: `Base_Plate`, `Shaft_Bore`,
 * Selector errors list the candidates. Narrow with `near`, `type` or `radius`; don't
   fall back to indices or Python.
 
-## Last resort: execute_python
+## Hand-offs
 
-Only for an API operation that no op or typed tool reaches (e.g. a niche feature type).
-Name the gap, keep the script to that gap, use the `compat` helpers, and report what
-changed. It has no validation, checkpoint, rollback or resume.
+Assemblies of the part: `assembly-integration`. Its drawing: `drawing-release`. A DFM check:
+`manufacturing-review`. Acceptance against criteria: `quality-validation`.
+
+## Last resort
+
+`execute_python` only for an API operation no op or tool reaches; name the gap, keep the
+script to it, use the `compat` helpers and report what changed. No checkpoint or rollback.

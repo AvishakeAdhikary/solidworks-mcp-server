@@ -28,7 +28,7 @@ src/solidworks_mcp/
                    registry + ops_extra (ops), compiler, steps (call targets), project, layout,
                    describe (describe_cad_ops)
   execution/       runner (one STA call per step, checkpoints, resume), project runner, verifier
-  skills/          the skills (SKILL.md + references/), Skills-over-MCP extension, prompts
+  skills/          role skills in department folders (SKILL.md + references/), Skills-over-MCP, prompts
   installer/       client registration (clients.py) and native skill copies (skills.py)
 scripts/           install.ps1 / install.sh (one-liners), gen_tool_docs.py, gen_skill_refs.py
 tests/             offline suite; tests/fakes/ = fake SolidWorks COM objects
@@ -85,8 +85,12 @@ tests/             offline suite; tests/fakes/ = fake SolidWorks COM objects
 
 ### Change a skill
 
-* Edit `src/solidworks_mcp/skills/<name>/SKILL.md`. The frontmatter `name` must
-  equal the directory name.
+* Edit `src/solidworks_mcp/skills/<department>/<name>/SKILL.md`. Departments are
+  `foundation` (cad-plans), `engineering`, `documentation`, `manufacturing`, `quality`
+  and `administration` (`skills.DEPARTMENTS`). The frontmatter `name` must equal the
+  directory name and stay unique: installed copies and prompts use the name alone.
+* One skill per role. Plan syntax lives only in `cad-plans`; a role skill adds its
+  workflow and hand-offs, and points to `cad-plans` for the rest.
 * Keep complete YAML examples valid: `tests/test_skills.py` runs `inspect_cad_plan`
   on every block that starts with `version: 1`.
 * Do not edit `cad-plans/references/*.md` by hand; they are generated.

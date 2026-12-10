@@ -145,7 +145,12 @@ cut-list folders: confirm the frame rebuilt without errors first.
 * Report what was not supplied or checked: structural capacity, weld procedure and
   inspection class, tolerances. A rebuilt frame is not an engineering approval.
 
-## Last resort: execute_python
+## Hand-offs
 
-Only for a weldment API call that no op or tool reaches (for example a custom cut-list
-property). Name the gap first. It has no validation, checkpoint, rollback or resume.
+Mounting the frame in a machine: `assembly-integration`. The cut-list drawing beyond the example:
+`drawing-release`.
+
+## Last resort
+
+`execute_python` only for a weldment API gap no op reaches; name the gap first and report exactly what
+ran. It runs with server privileges and has no checkpoint, rollback or resume.

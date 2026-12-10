@@ -101,16 +101,43 @@ def _parse_frontmatter(content: bytes, skill_directory: str) -> dict[str, Any]:
     return frontmatter
 
 
-def _load_assets() -> tuple[SkillAsset, ...]:
-    package_root = Path(__file__).parent
-    assets: list[SkillAsset] = []
-    for skill_directory in sorted(package_root.iterdir(), key=lambda path: path.name):
-        if not skill_directory.is_dir():
-            continue
-        skill_file = skill_directory.joinpath("SKILL.md")
-        if not skill_file.is_file():
-            continue
+#: Departments, in the order a job flows through a company: the shared plan language first,
+#: then engineering, documentation, manufacturing, quality and administration. Each is a
+#: folder holding its role skills (``<department>/<skill>/SKILL.md``).
+DEPARTMENTS: dict[str, str] = {
+    "foundation": "Foundation (every role loads it)",
+    "engineering": "Engineering",
+    "documentation": "Documentation",
+    "manufacturing": "Manufacturing",
+    "quality": "Quality",
+    "administration": "Administration",
+}
 
+
+def skill_directories(root: Path | None = None) -> list[tuple[str, Path]]:
+    """``(department, skill directory)`` for every skill under ``root``, sorted by skill name.
+
+    Skills live one level down, in a department folder; a skill directly under ``root`` is
+    accepted too (department ``""``). Skill names stay flat and unique, so installed copies,
+    prompts and ``skill://`` URIs do not depend on the folder layout.
+    """
+    root = root or Path(__file__).parent
+    found: list[tuple[str, Path]] = []
+    for item in sorted(p for p in root.iterdir() if p.is_dir() and p.name != "__pycache__"):
+        if item.joinpath("SKILL.md").is_file():
+            found.append(("", item))
+            continue
+        found.extend(
+            (item.name, child) for child in sorted(item.iterdir()) if child.joinpath("SKILL.md").is_file()
+        )
+    return sorted(found, key=lambda pair: pair[1].name)
+
+
+def _load_assets() -> tuple[SkillAsset, ...]:
+    assets: list[SkillAsset] = []
+    for department, skill_directory in skill_directories():
+        skill_file = skill_directory.joinpath("SKILL.md")
+        _DEPARTMENT_OF[skill_directory.name] = department
         frontmatter = _parse_frontmatter(skill_file.read_bytes(), skill_directory.name)
         skill_root_uri = f"{SKILL_URI_ROOT}/{frontmatter['name']}"
         resources: list[SkillResource] = []
@@ -146,6 +173,7 @@ def _load_assets() -> tuple[SkillAsset, ...]:
     return tuple(assets)
 
 
+_DEPARTMENT_OF: dict[str, str] = {}
 _ASSETS = _load_assets()
 _ASSETS_BY_URI = {asset.entry.uri: asset for asset in _ASSETS}
 
@@ -257,6 +285,7 @@ def catalog() -> list[dict]:
         {
             "name": asset.entry.frontmatter["name"],
             "description": asset.entry.frontmatter["description"],
+            "department": _DEPARTMENT_OF.get(asset.entry.frontmatter["name"], ""),
             "files": [_relative(asset, uri) for uri in asset.content_by_uri],
         }
         for asset in _ASSETS
@@ -336,7 +365,13 @@ def server_instructions() -> str:
         "(hosts with Skills over MCP also see them via skills/list; Claude Code also as "
         "/mcp__solidworks__<skill> prompts):",
     ]
-    lines.extend(f"- {item['name']}: {item['description']}" for item in catalog())
+    items = catalog()
+    order = list(DEPARTMENTS) + sorted({i["department"] for i in items} - set(DEPARTMENTS))
+    for department in order:
+        members = [i for i in items if i["department"] == department]
+        if members:
+            lines.append(f"{DEPARTMENTS.get(department, department.title() or 'Other')}:")
+            lines.extend(f"- {i['name']}: {i['description']}" for i in members)
     lines.extend(
         [
             "",

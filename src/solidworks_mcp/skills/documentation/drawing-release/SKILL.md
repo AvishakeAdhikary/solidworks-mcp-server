@@ -1,6 +1,6 @@
 ---
 name: drawing-release
-description: Create and review SolidWorks drawings and release packages (views, model dimensions, center marks, hole callouts, notes, properties, PDF/DXF/STEP exports) in one project call. Use when preparing or checking drawing packages.
+description: Create and review SolidWorks drawings and release packages as a documentation team does - sheet size and format (A3 ISO first-angle by default), views, model dimensions, center marks, hole callouts, notes, BOM, hole, revision, cut-list and other tables, properties and PDF/DXF/STEP exports, in one project call. Use when preparing or checking drawing packages.
 ---
 
 # Drawing release
@@ -108,7 +108,12 @@ standard compliance). Tool success is not a standards review.
   `project.revision` change: properties update, and exports get a new `_Rev` suffix.
 * Keep the editable drawing and model next to the exports.
 
-## Last resort: execute_python
+## Hand-offs
 
-Only for a drawing API operation that no op or tool reaches (e.g. a custom table layout).
-Name the gap first. It has no validation, checkpoint, rollback or resume.
+Models come from `part-design` / `assembly-integration`; a DFM check of the released package is
+`manufacturing-review`; release evidence is `quality-validation`.
+
+## Last resort
+
+`execute_python` only for a drawing API operation no op reaches (a custom table layout); name the gap first and report exactly what
+ran. It runs with server privileges and has no checkpoint, rollback or resume.

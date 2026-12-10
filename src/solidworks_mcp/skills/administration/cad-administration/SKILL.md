@@ -74,14 +74,12 @@ Several agents or sub-agents may drive one SolidWorks:
  {"tool": "manage_memory", "args": {"action": "status"}}]
 ```
 
-## Last resort: execute_python
+## Hand-offs
 
-Only when no tool, op or macro covers the task, or for a narrowly defined query:
+Modeling and documents belong to the engineering and documentation skills; this role keeps
+the environment healthy for them.
 
-* state the gap first;
-* use the `compat` helpers for version-portable COM;
-* return concise JSON-compatible results;
-* record what ran, against which document, and the outcome.
+## Last resort
 
-`run_macro` and `execute_python` both execute code inside the server process. Treat them
-as privileged operations. They have no plan checkpoint, rollback or resume.
+`execute_python` only for a narrowly defined API gap no tool, op or macro covers; name the gap first and report exactly what
+ran. It runs with server privileges and has no checkpoint, rollback or resume.
