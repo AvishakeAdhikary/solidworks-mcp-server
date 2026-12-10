@@ -525,7 +525,8 @@ class ThickenOp(FeatureBase):
     #: ...faces of a sheet body.
     faces: SelectorSpec | None = None
     thickness: Expr
-    #: ``side1``, ``side2`` or ``both`` (centred).
+    #: ``side1`` (along the face normal: outward on an extruded or revolved cylinder, as verified
+    #: on 2023), ``side2`` (the opposite way) or ``both`` (centred).
     side: ThickenSide = "side1"
     #: Make a thickened cut instead of a boss.
     cut: StrictBool = False
