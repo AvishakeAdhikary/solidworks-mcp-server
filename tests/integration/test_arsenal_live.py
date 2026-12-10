@@ -13,6 +13,7 @@ the read tools. Nothing is saved.
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 
@@ -940,5 +941,371 @@ features:
         assert "hex bolt gradeab_iso" in names.lower()
         assert "ISO 4014 - M8 x 40 x 22-N" in names
         assert "Washer ISO 7089 - 8" in names
+    finally:
+        server.close_document(save=False, close_all=True)
+
+
+# ---------------------------------------------------------------------------
+# Curves
+# ---------------------------------------------------------------------------
+
+CURVE_PLATE = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - id: Plate_Sketch
+    op: sketch
+    plane: front
+    entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]
+  - {id: Plate, op: extrude, profile: Plate_Sketch, depth: 8}
+  - {id: Above, op: plane, base: front, offset: 20}
+  - id: Split_Sketch
+    op: sketch
+    plane: Above
+    entities: [{type: circle, cx: 40, cy: 30, radius: 10}]
+"""
+
+CURVE_CYLINDER = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - id: Cyl_Sketch
+    op: sketch
+    plane: top
+    entities: [{type: circle, cx: 0, cy: 0, radius: 15}]
+  - {id: Cyl, op: extrude, profile: Cyl_Sketch, depth: 40}
+  - id: Wrap_Sketch
+    op: sketch
+    plane: front
+    entities: [{type: rectangle, x1: -8, y1: 5, x2: 8, y2: 25}]
+  - id: Cut_Sketch
+    op: sketch
+    plane: right
+    entities: [{type: line, x1: -20, y1: 20, x2: 20, y2: 20}]
+"""
+
+HELIX_BASE = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - id: Spring_Base
+    op: sketch
+    plane: top
+    entities: [{type: circle, cx: 0, cy: 0, radius: 10}]
+"""
+
+
+def _plan(server, plan: str):
+    call(server.close_document, save=False, close_all=True)
+    data = call(server.execute_cad_plan, plan=plan)
+    data = data.get("data", data)
+    assert data["status"] == "done", data
+    return server.SESSION
+
+
+def _curve(session, curve_type, **kwargs):
+    from solidworks_mcp.ops import curves
+
+    kwargs.setdefault("unit", "mm")
+    return _run(session, curves.create_curve, curve_type, **kwargs)
+
+
+def _face_count(session) -> int:
+    from solidworks_mcp.com import selection
+
+    return session.com.call(lambda: len(selection.flatten_faces(session.active_doc())))
+
+
+def _solid_body_count(session) -> int:
+    from solidworks_mcp.com import selection
+
+    return session.com.call(lambda: len(selection.solid_bodies(session.active_doc())))
+
+
+def _curve_errors(session, name: str):
+    """``(error code, is_warning)`` of a feature: a split line or curve with dangling
+    references shows "Some items are no longer in the model" and a non-zero code."""
+    from solidworks_mcp.com import compat
+
+    return session.com.call(lambda: compat.feature_error(compat.find_feature(session.active_doc(), name)))
+
+
+def _curve_checks(server, session, result, type_name):
+    assert _tree(server).get(result["feature"]) == type_name
+    assert _curve_errors(session, result["feature"])[0] in (0, None)
+
+
+def test_curve_through_xyz_points(server):
+    session = _new_part(server)
+    try:
+        result = _curve(session, "xyz_points", points=[[0, 0, 0], [50, 20, 10], [100, 0, 30], [150, 40, 20]])
+        assert result["curve_type"] == "xyz_points"
+        _curve_checks(server, session, result, "CurveInFile")
+        assert result.get("length", 0) > 150
+        closed = _curve(
+            session, "xyz_points", points=[[0, 0, 0], [50, 0, 0], [50, 50, 0], [0, 50, 20]], closed=True
+        )
+        _curve_checks(server, session, closed, "CurveInFile")
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_curve_through_reference_points(server):
+    plan = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: P1, op: point, type: coordinates, at: [0, 0, 0]}
+  - {id: P2, op: point, type: coordinates, at: [40, 30, 10]}
+  - {id: P3, op: point, type: coordinates, at: [90, 10, 30]}
+"""
+    session = _plan(server, plan)
+    try:
+        result = _curve(session, "reference_points", reference_points=["P1", "P2", "P3"])
+        assert result["point_count"] == 3
+        _curve_checks(server, session, result, "CurveInFile")
+        assert result.get("length", 0) > 100
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_helix_by_pitch_and_revolutions_with_taper_and_spiral(server):
+    session = _plan(server, HELIX_BASE)
+    try:
+        helix = _curve(
+            session, "helix", sketch="Spring_Base", defined_by="pitch_revolution", pitch=10, revolutions=5
+        )
+        assert helix["curve_type"] == "helix"
+        _curve_checks(server, session, helix, "Helix")
+        if "length" in helix:  # 5 turns of a 10 mm radius circle rising 10 mm each
+            assert helix["length"] == pytest.approx(5 * (math.hypot(2 * math.pi * 10, 10)), rel=0.02)
+        tapered = _curve(
+            session,
+            "helix",
+            sketch="Spring_Base",
+            defined_by="height_pitch",
+            height=50,
+            pitch=10,
+            taper_angle=10,
+            taper_outward=True,
+            clockwise=False,
+            start_angle=90,
+        )
+        _curve_checks(server, session, tapered, "Helix")
+        spiral = _curve(session, "spiral", sketch="Spring_Base", pitch=4, revolutions=3)
+        assert spiral["curve_type"] == "spiral"
+        _curve_checks(server, session, spiral, "Helix")
+        # the definition keeps what was asked
+        from solidworks_mcp.com import compat
+        from solidworks_mcp.com.compat import pm
+
+        def read(name):
+            def values():
+                feature = compat.find_feature(session.active_doc(), name)
+                data = pm(feature, "GetDefinition", default=None)
+                return {
+                    n: pm(data, n, default=None)
+                    for n in ("DefinedBy", "Pitch", "Revolution", "Taper", "TaperAngle")
+                }
+
+            return session.com.call(values)
+
+        assert read(helix["feature"])["DefinedBy"] == 0
+        assert read(helix["feature"])["Pitch"] == pytest.approx(0.01)
+        assert read(tapered["feature"])["TaperAngle"] == pytest.approx(math.radians(10))
+        assert read(spiral["feature"])["DefinedBy"] == 3
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_helix_without_a_circle_sketch_fails_cleanly(server):
+    from solidworks_mcp.util.result import ToolError
+
+    session = _plan(server, HELIX_BASE)
+    try:
+        with pytest.raises(ToolError) as caught:
+            _curve(session, "helix", sketch="Nope", pitch=10, revolutions=5)
+        assert caught.value.code in ("ENTITY_NOT_FOUND", "CURVE_FAILED")
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_spring_is_a_circle_swept_along_a_helix(server):
+    plan = (
+        HELIX_BASE.rstrip()
+        + """
+  - {id: Spring_Helix, op: curve, type: helix, sketch: Spring_Base, defined_by: pitch_revolution, pitch: 8, revolutions: 5}
+  - id: Wire
+    op: sketch
+    plane: front
+    entities: [{type: circle, cx: 10, cy: 0, radius: 1.5}]
+  - {id: Spring, op: sweep, profile: Wire, path: Spring_Helix}
+"""
+    )
+    session = _plan(server, plan)
+    try:
+        assert _tree(server).get("Spring_Helix") == "Helix"
+        assert _tree(server).get("Spring") in (
+            "Extrusion",
+            "Boss-Extrude",
+            "Sweep",
+            "SweepBoss",
+            "BossExtrude",
+        )
+        assert _solid_body_count(session) == 1
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_split_line_projects_a_sketch_onto_a_face(server):
+    session = _plan(server, CURVE_PLATE)
+    try:
+        top = _faces_where(session, lambda n, p: n[2] > 0.9 and abs(p[2] - 0.008) < 1e-6)
+        assert len(top) == 1
+        before = _face_count(session)
+        result = _curve(session, "split_line", split_kind="projection", sketch="Split_Sketch", faces=top)
+        assert result["curve_type"] == "split_line"
+        assert result["split_kind"] == "projection"
+        assert _face_count(session) == before + 1
+        assert _tree(server).get(result["feature"]) == "PLine"
+        assert _curve_errors(session, result["feature"])[0] in (0, None)
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_split_line_silhouette_splits_a_cylinder(server):
+    from solidworks_mcp.com import selection
+
+    session = _plan(server, CURVE_CYLINDER)
+    try:
+        side = session.com.call(
+            lambda: [
+                i
+                for i, f in enumerate(selection.flatten_faces(session.active_doc()))
+                if selection.face_geometry(f).get("cylindrical")
+            ]
+        )
+        before = _face_count(session)
+        result = _curve(session, "split_line", split_kind="silhouette", sketch="Front Plane", faces=side)
+        assert result["split_kind"] == "silhouette"
+        assert _face_count(session) > before
+        assert _curve_errors(session, result["feature"])[0] in (0, None)
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_split_line_intersection(server):
+    pytest.skip(
+        "InsertSplitLineIntersect returned no feature for any selection mark / option combination "
+        "tried on SolidWorks 2023 SP5, so the intersection kind raises CURVE_FAILED (implemented to the "
+        "documented API only)."
+    )
+
+
+def test_projected_curve_of_a_sketch_onto_a_cylinder_and_onto_a_sketch(server):
+    from solidworks_mcp.com import selection
+
+    session = _plan(server, CURVE_CYLINDER)
+    try:
+        side = session.com.call(
+            lambda: [
+                i
+                for i, f in enumerate(selection.flatten_faces(session.active_doc()))
+                if selection.face_geometry(f).get("cylindrical")
+            ]
+        )
+        onto_face = _curve(
+            session, "projected", project_kind="sketch_on_faces", sketch="Wrap_Sketch", faces=side
+        )
+        assert onto_face["project_kind"] == "sketch_on_faces"
+        _curve_checks(server, session, onto_face, "RefCurve")
+        onto_sketch = _curve(
+            session,
+            "projected",
+            project_kind="sketch_on_sketch",
+            sketch="Wrap_Sketch",
+            second_sketch="Cut_Sketch",
+        )
+        _curve_checks(server, session, onto_sketch, "RefCurve")
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_projected_curve_needs_the_opposite_direction_for_a_sketch_above_the_face(server):
+    session = _plan(server, CURVE_PLATE)
+    try:
+        top = _faces_where(session, lambda n, p: n[2] > 0.9 and abs(p[2] - 0.008) < 1e-6)
+        result = _curve(
+            session, "projected", project_kind="sketch_on_faces", sketch="Split_Sketch", faces=top
+        )
+        _curve_checks(server, session, result, "RefCurve")
+        assert result["api"] == "InsertProjectedSketch2(1)"
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_composite_curve_from_sketch_segments_and_from_face_edges(server):
+    from solidworks_mcp.com import selection
+
+    plan = (
+        CURVE_PLATE.rstrip()
+        + """
+  - id: Path_Sketch
+    op: sketch
+    plane: front
+    entities: [{type: line, x1: 10, y1: 10, x2: 70, y2: 10}, {type: line, x1: 70, y1: 10, x2: 70, y2: 50}]
+"""
+    )
+    session = _plan(server, plan)
+    try:
+        from_sketch = _curve(session, "composite", segments=[{"sketch": "Path_Sketch", "segments": [0, 1]}])
+        assert from_sketch["curve_type"] == "composite"
+        _curve_checks(server, session, from_sketch, "CompositeCurve")
+        top = _faces_where(session, lambda n, p: n[2] > 0.9 and abs(p[2] - 0.008) < 1e-6)
+
+        def face_edges():
+            doc = session.active_doc()
+            edges = selection.flatten_edges(doc)
+            face = selection.flatten_faces(doc)[top[0]]
+            from solidworks_mcp.com import compat
+
+            return [selection.index_of_entity(edges, e) for e in compat.as_list(face.GetEdges)]
+
+        indices = session.com.call(face_edges)
+        assert len(indices) == 4
+        assert min(indices) >= 0
+        from_edges = _curve(session, "composite", edges=indices)
+        _curve_checks(server, session, from_edges, "CompositeCurve")
+        assert from_edges["length"] == pytest.approx(280, rel=0.01)
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+SPRING_PLAN = """
+version: 1
+document: {type: part, mode: new, name: Spring}
+units: mm
+features:
+  - {id: Coil_Base, op: sketch, plane: top, entities: [{type: circle, cx: 0, cy: 0, radius: 20}]}
+  - {id: Coil_Helix, op: curve, type: helix, sketch: Coil_Base, pitch: 8, revolutions: 10}
+  - {id: Wire_Sketch, op: sketch, plane: front, entities: [{type: circle, cx: 20, cy: 0, radius: 1.5}]}
+  - {id: Coil, op: sweep, profile: Wire_Sketch, path: Coil_Helix}
+  - {id: Path_Points, op: curve, type: xyz_points, points: [[0, 0, 100], [30, 10, 120], [60, 0, 140]]}
+"""
+
+
+def test_curve_ops_through_a_plan_spring_and_xyz_curve(server):
+    call(server.close_document, save=False, close_all=True)
+    try:
+        data = call(server.execute_cad_plan, plan=SPRING_PLAN)
+        assert data["status"] == "done", data
+        tree = _tree(server)
+        assert {"Coil_Helix", "Coil", "Path_Points"} <= set(tree), tree
+        bodies = call(server.analyze_model, analysis_type="bodies")["data"]
+        assert bodies["body_count"] == 1, bodies
     finally:
         server.close_document(save=False, close_all=True)

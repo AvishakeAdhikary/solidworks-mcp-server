@@ -65,6 +65,8 @@ TARGETS = frozenset(
         # Toolbox fasteners and add-ins.
         "toolbox.prepare_fastener",
         "addins.add_addin",
+        # Curves.
+        "curves.create_curve",
     }
 )
 

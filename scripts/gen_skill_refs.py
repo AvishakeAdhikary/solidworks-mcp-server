@@ -48,6 +48,22 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "`{vertex: [x, y, z]}`.",
         ("reference",),
     ),
+    "curve-ops.md": (
+        "Curve ops",
+        "One op, `curve`, with a `type`: `xyz_points` (through `[x, y, z]` model coordinates), "
+        "`reference_points` (through `point` op ids or names, in `through`), `helix` and `spiral` "
+        "(from a `sketch` holding one circle), `split_line` (projection, silhouette or intersection "
+        "`kind`), `projected` (sketch onto faces, or sketch onto sketch) and `composite` (sketch "
+        "segments and/or edges joined into one curve, e.g. a sweep path). Each type takes only its "
+        "own fields; others are rejected when the plan is validated. A helix needs two of `pitch`, "
+        "`height` and `revolutions` (`defined_by` names the pair and is inferred when exactly two "
+        "are given). `sketch` and `second_sketch` are ids of `sketch` ops in the plan; `faces`, "
+        "`bodies` and `edges` are selectors; a composite's `segments` is a list of segment "
+        "selectors, each with `of: <sketch id>` (every segment of that sketch unless `count` says "
+        "otherwise). Lengths are plan units, angles degrees. Use a helix, spiral or composite "
+        "curve's id as a sweep `path`.",
+        ("curves",),
+    ),
     "hole-ops.md": (
         "Hole Wizard and Advanced Hole ops",
         "`hole_wizard` and `advanced_hole` cut standard holes (counterbore, countersink, straight, "

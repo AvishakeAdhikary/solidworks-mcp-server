@@ -30,6 +30,7 @@ from ..dsl.steps import CompiledStep, NodeName, OpCall, RefName, SelectorArg, St
 from ..ops import (
     addins,
     assemblies,
+    curves,
     documents,
     drawings,
     exploded,
@@ -102,6 +103,8 @@ TARGETS: dict[str, Callable[..., dict]] = {
     # Toolbox fasteners and add-ins.
     "toolbox.prepare_fastener": toolbox.prepare_fastener,
     "addins.add_addin": addins.add_addin,
+    # Curves.
+    "curves.create_curve": curves.create_curve,
 }
 
 

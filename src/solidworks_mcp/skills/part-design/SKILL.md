@@ -78,6 +78,28 @@ Start with `base_flange` (thickness, bend radius, K-factor), then `edge_flange`,
 `get_skill("cad-plans", file="references/sheet-metal-ops.md")`. In a project, set
 `kind: sheet_metal` so the file goes to `04_Sheet_Metal/` with the `SM` code.
 
+## Curves
+
+One op, `curve`, with a `type` (fields: `references/curve-ops.md` of `cad-plans`):
+
+* **Springs and threads:** `type: helix` from a circle `sketch` plus two of `pitch`,
+  `height`, `revolutions`, then a `sweep` of a small circle along it (`path: <curve id>`).
+* **Splitting a face** (for a paint boundary or a draft): `split_line` (`kind: projection`
+  with a `sketch` and `faces`).
+* **A sweep path from several sketch segments or edges:** `composite` with
+  `segments: [{of: Path_Sketch}]`.
+
+```yaml
+version: 1
+document: {type: part, mode: new, name: Spring}
+units: mm
+features:
+  - {id: Coil_Base, op: sketch, plane: top, entities: [{type: circle, cx: 0, cy: 0, radius: 20}]}
+  - {id: Coil_Helix, op: curve, type: helix, sketch: Coil_Base, pitch: 8, revolutions: 10}
+  - {id: Wire_Sketch, op: sketch, plane: front, entities: [{type: circle, cx: 20, cy: 0, radius: 1.5}]}
+  - {id: Coil, op: sweep, profile: Wire_Sketch, path: Coil_Helix}
+```
+
 ## Welded frames
 
 For frames from tube, pipe, angle or channel, use the weldment ops (`structural_member`,

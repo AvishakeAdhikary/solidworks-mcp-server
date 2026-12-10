@@ -107,6 +107,7 @@ execution: {stop_on_error: true, name_features: true, rebuild_each: false}
 | `hole` | part | `on`* (face selector), `at`* `[x, y, z]`, `diameter`*, `depth` \| `through_all` | `create_hole` |
 | `pattern` | part | `type`* (linear/circular/mirror), `features`*, `count`, `spacing`, `direction`, `axis`, `angle`, `plane` | `create_pattern` |
 | `plane` / `axis` / `point` | part | `base` + `offset` / `between` / `at` | `add_reference_geometry` |
+| `curve` | part | `type`* (xyz_points, reference_points, helix, spiral, split_line, projected, composite), then per type: `points` `[[x, y, z], ...]` \| `through` (point ids), `sketch`, `defined_by`, `pitch`, `height`, `revolutions`, `start_angle`, `clockwise`, `taper_angle`, `kind`, `faces`, `bodies`, `second_sketch`, `segments` `[{of: <sketch id>}]`, `edges`, `closed`, `reverse` | `ops/curves.py` |
 | `dimension` | part, assembly | `name`* (`D1@Sketch1`), `length` \| `angle` (exactly one) | `modify_dimension` |
 | `edit` | part, assembly | `action`* (suppress/unsuppress/delete), `feature`* | `edit_feature` |
 | `configuration` | part, assembly | `name`* | `set_configuration` |

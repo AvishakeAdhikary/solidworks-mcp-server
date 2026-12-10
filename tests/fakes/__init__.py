@@ -5,6 +5,7 @@ These stand in for SolidWorks only. Tests drive the *real* ``SolidWorksSession``
 ``compat`` / ``selection`` helpers, so what is exercised is the code that ships.
 """
 
+from .curves import FakeCurves, FakeRefPoint, FakeSketchSegment, add_ref_point, add_sketch
 from .geometry import FakeBody, FakeCurve, FakeEdge, FakeFace, FakeSurface, box_body
 from .sw import (
     FakeApp,
@@ -76,6 +77,11 @@ __all__ = [
     "FakeVertexBody",
     "FakeView",
     "FakeWeldments",
+    "FakeCurves",
+    "FakeRefPoint",
+    "FakeSketchSegment",
+    "add_ref_point",
+    "add_sketch",
     "box_body",
     "install_profile_library",
     "install_toolbox_files",

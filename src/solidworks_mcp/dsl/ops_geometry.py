@@ -13,6 +13,12 @@ A *reference* is one of:
   ``{any_edge: ...}``: one entity, picked by a selector;
 * ``{segment: {of: <sketch>, index: 0}}``: a sketch segment;
 * ``{vertex: [x, y, z]}``: the vertex at those coordinates.
+
+``curve`` (one op, a ``type`` of xyz_points, reference_points, helix, spiral, split_line,
+projected or composite) calls :func:`..ops.curves.create_curve`. Its sketches are plan ids
+checked to be sketches; its faces, bodies and edges are selectors; a composite curve's
+``segments`` is a list of segment selectors, each resolved to
+``{"sketch": <tree name>, "segments": [i, ...]}``.
 """
 
 from __future__ import annotations
@@ -21,12 +27,14 @@ from typing import Any, Literal
 
 from pydantic import StrictBool, StrictStr, model_validator
 
+from ..ops.curves import CURVE_TYPES, HELIX_DEFINED_BY, PROJECT_KINDS, SPLIT_KINDS
 from ..ops.sketch3d import ENTITY_FIELDS as SKETCH3D_FIELDS
 from .errors import DslError, join_path
 from .ir import FeatureNode
 from .nested import WithSelectors, selector
-from .registry import _ANY, CompileState, OpSpec, _lengths, _require_bool
-from .schema import Expr, FeatureBase
+from .ops_weldments import _positive
+from .registry import _ANY, _PART, CompileState, OpSpec, _lengths, _require_bool
+from .schema import Expr, FeatureBase, SelectorSpec
 from .steps import OpCall, RefName, SelectorArg
 
 _MODEL = _ANY
@@ -384,6 +392,310 @@ def _compile_sketch3d(node: FeatureNode, state: CompileState):
 
 
 # ---------------------------------------------------------------------------
+# curves
+# ---------------------------------------------------------------------------
+
+CurveType = Literal[CURVE_TYPES]  # type: ignore[valid-type]
+HelixDefinedBy = Literal[HELIX_DEFINED_BY]  # type: ignore[valid-type]
+CurveKind = Literal[SPLIT_KINDS + PROJECT_KINDS]  # type: ignore[valid-type]
+
+#: The fields each curve type takes; anything else is rejected at plan time.
+CURVE_FIELDS: dict[str, frozenset[str]] = {
+    "xyz_points": frozenset({"points", "closed"}),
+    "reference_points": frozenset({"through", "closed"}),
+    "helix": frozenset(
+        {
+            "sketch",
+            "defined_by",
+            "pitch",
+            "height",
+            "revolutions",
+            "start_angle",
+            "clockwise",
+            "reverse",
+            "taper_angle",
+            "taper_outward",
+        }
+    ),
+    "spiral": frozenset({"sketch", "pitch", "revolutions", "start_angle", "clockwise", "reverse"}),
+    "split_line": frozenset(
+        {"kind", "sketch", "direction", "faces", "bodies", "single_direction", "reverse"}
+    ),
+    "projected": frozenset({"kind", "sketch", "second_sketch", "faces", "reverse"}),
+    "composite": frozenset({"segments", "edges"}),
+}
+_CURVE_VALUE_FIELDS = tuple(sorted(set().union(*CURVE_FIELDS.values())))
+
+#: ``split_line`` / ``projected`` kinds: the fields each takes, and those it needs.
+KIND_FIELDS: dict[str, frozenset[str]] = {
+    "projection": frozenset({"sketch", "faces", "single_direction", "reverse"}),
+    "silhouette": frozenset({"faces", "direction"}),
+    "intersection": frozenset({"faces", "bodies"}),
+    "sketch_on_faces": frozenset({"sketch", "faces", "reverse"}),
+    "sketch_on_sketch": frozenset({"sketch", "second_sketch"}),
+}
+KIND_REQUIRED: dict[str, tuple[str, ...]] = {
+    "projection": ("sketch", "faces"),
+    "silhouette": ("faces", "direction"),
+    "intersection": (),
+    "sketch_on_faces": ("sketch", "faces"),
+    "sketch_on_sketch": ("sketch", "second_sketch"),
+}
+#: The two measures a helix is defined by, per ``defined_by`` word.
+HELIX_COMBOS = {
+    "pitch_revolution": ("pitch", "revolutions"),
+    "height_revolution": ("height", "revolutions"),
+    "height_pitch": ("height", "pitch"),
+}
+
+
+class CurveOp(FeatureBase):
+    op: Literal["curve"]
+    type: CurveType
+    #: ``xyz_points``: ``[[x, y, z], ...]`` (at least two) in model coordinates.
+    points: list[list[Expr]] | None = None
+    #: ``reference_points``: ids (``point`` ops) or tree names of the reference points, in order.
+    through: list[StrictStr] | None = None
+    #: ``xyz_points`` / ``reference_points``: close the curve back to its first point.
+    closed: StrictBool | None = None
+    #: ``helix`` / ``spiral`` base circle, ``split_line`` projection and ``projected`` curve:
+    #: the id of a ``sketch`` op.
+    sketch: StrictStr | None = None
+    #: ``helix``: ``pitch_revolution``, ``height_revolution`` or ``height_pitch``. Optional when
+    #: exactly two of pitch, height and revolutions are given.
+    defined_by: HelixDefinedBy | None = None
+    pitch: Expr | None = None
+    height: Expr | None = None
+    revolutions: Expr | None = None
+    #: Start angle of the helix or spiral, degrees.
+    start_angle: Expr | None = None
+    clockwise: StrictBool | None = None
+    reverse: StrictBool | None = None
+    #: ``helix``: taper angle in degrees; ``taper_outward`` makes it grow outward.
+    taper_angle: Expr | None = None
+    taper_outward: StrictBool | None = None
+    #: ``split_line`` (projection, silhouette, intersection) or ``projected`` (sketch_on_faces,
+    #: sketch_on_sketch).
+    kind: CurveKind | None = None
+    #: ``split_line`` silhouette: the plane id or name the silhouette is seen from.
+    direction: StrictStr | None = None
+    #: Faces to split or project onto (``count: all`` for several).
+    faces: SelectorSpec | None = None
+    #: ``split_line`` intersection: the splitting or split bodies.
+    bodies: SelectorSpec | None = None
+    #: ``projected`` sketch_on_sketch: the second sketch.
+    second_sketch: StrictStr | None = None
+    #: ``split_line`` projection: project in one direction only.
+    single_direction: StrictBool | None = None
+    #: ``composite``: a list of sketch-segment selectors, each with ``of: <sketch id>``.
+    segments: list[dict[str, Any]] | None = None
+    #: ``composite``: connected edges, in order.
+    edges: SelectorSpec | None = None
+
+    @model_validator(mode="after")
+    def _needs(self):
+        given = {n for n in _CURVE_VALUE_FIELDS if getattr(self, n) is not None}
+        takes = CURVE_FIELDS[self.type]
+        stray = sorted(given - takes)
+        if stray:
+            raise ValueError(
+                f"{', '.join(stray)} {'does' if len(stray) == 1 else 'do'} not apply to a {self.type} curve; "
+                f"it takes {', '.join(sorted(takes))}"
+            )
+        _CURVE_CHECKS[self.type](self, given)
+        return self
+
+
+def _need(given: set[str], curve: str, *names: str) -> None:
+    missing = [n for n in names if n not in given]
+    if missing:
+        raise ValueError(f"a {curve} curve needs {', '.join(missing)}")
+
+
+def _check_points(model, given: set[str]) -> None:
+    field = "points" if model.type == "xyz_points" else "through"
+    _need(given, model.type, field)
+    items = getattr(model, field)
+    if len(items) < 2:
+        raise ValueError(f"{field} lists at least two {'[x, y, z] points' if field == 'points' else 'names'}")
+    if model.closed and len(items) < 3:
+        raise ValueError(f"a closed curve needs at least three {field}")
+    if field == "through" and not all(items):
+        raise ValueError("through lists point ids or names, not empty strings")
+
+
+def helix_defined_by(values) -> str:
+    """The ``defined_by`` word of a helix: given, or inferred from the two measures present."""
+    present = {n for n in ("pitch", "height", "revolutions") if values.get(n) is not None}
+    named = values.get("defined_by")
+    if named is None:
+        for word, combo in HELIX_COMBOS.items():
+            if present == set(combo):
+                return word
+        if len(present) == 3:
+            raise ValueError(
+                "pitch, height and revolutions over-define a helix; set defined_by and drop the unused one"
+            )
+        raise ValueError(
+            "a helix is defined by two of pitch, height and revolutions "
+            "(pitch_revolution, height_revolution or height_pitch)"
+        )
+    combo = HELIX_COMBOS[named]
+    missing = [n for n in combo if n not in present]
+    if missing:
+        raise ValueError(f"defined_by: {named} needs {' + '.join(combo)} (missing {', '.join(missing)})")
+    extra = sorted(present - set(combo))
+    if extra:
+        raise ValueError(f"defined_by: {named} does not take {', '.join(extra)}")
+    return named
+
+
+def _check_helix(model, given: set[str]) -> None:
+    _need(given, model.type, "sketch")
+    helix_defined_by({n: getattr(model, n) for n in ("defined_by", "pitch", "height", "revolutions")})
+    if model.taper_outward is not None and model.taper_angle is None:
+        raise ValueError("taper_outward needs taper_angle")
+
+
+def _check_spiral(model, given: set[str]) -> None:
+    _need(given, model.type, "sketch", "pitch", "revolutions")
+
+
+def _check_kinded(model, given: set[str]) -> None:
+    kinds = SPLIT_KINDS if model.type == "split_line" else PROJECT_KINDS
+    if model.kind is None:
+        raise ValueError(f"a {model.type} curve needs kind: {' | '.join(kinds)}")
+    if model.kind not in kinds:
+        raise ValueError(f"kind {model.kind!r} is not a {model.type} kind; use {' | '.join(kinds)}")
+    stray = sorted(given - KIND_FIELDS[model.kind] - {"kind"})
+    if stray:
+        raise ValueError(
+            f"{', '.join(stray)} {'does' if len(stray) == 1 else 'do'} not apply to {model.type} "
+            f"kind {model.kind}; it takes {', '.join(sorted(KIND_FIELDS[model.kind]))}"
+        )
+    _need(given, f"{model.type} ({model.kind})", *KIND_REQUIRED[model.kind])
+    if model.kind == "intersection" and not given & {"faces", "bodies"}:
+        raise ValueError("an intersection split line needs faces and/or bodies")
+
+
+def _check_composite(model, given: set[str]) -> None:
+    if not given & {"segments", "edges"}:
+        raise ValueError("a composite curve needs segments (sketch segment selectors) and/or edges")
+    if model.segments is not None and not model.segments:
+        raise ValueError("segments lists at least one selector, e.g. [{of: Path_Sketch}]")
+
+
+_CURVE_CHECKS = {
+    "xyz_points": _check_points,
+    "reference_points": _check_points,
+    "helix": _check_helix,
+    "spiral": _check_spiral,
+    "split_line": _check_kinded,
+    "projected": _check_kinded,
+    "composite": _check_composite,
+}
+
+
+def _normalize_points(raw, convert, path):
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise DslError(
+            "DSL_SCHEMA_INVALID",
+            "points lists at least two [x, y, z] points.",
+            hint="points: [[0, 0, 0], [10, 5, 20], [30, 0, 40]]",
+            path=path,
+        )
+    return [_xyz(p, convert, join_path(path, i)) for i, p in enumerate(raw)]
+
+
+def _normalize_curve_segments(raw, convert, path):
+    """``segments``: one selector per item, each naming its sketch (``of``)."""
+    values: list[dict] = []
+    found: dict = {}
+    for index, item in enumerate(raw):
+        where = join_path(path, index)
+        spec = item
+        if isinstance(spec, dict) and "count" not in spec:
+            spec = {**spec, "count": "all"}  # an item is a set of segments
+        sel = selector("segments", spec, convert, where)
+        if not sel.of:
+            raise DslError(
+                "DSL_SELECTOR_INVALID",
+                "A composite curve's segments selector needs of: <sketch id>.",
+                hint="segments: [{of: Path_Sketch}] takes every segment of that sketch.",
+                path=where,
+            )
+        key = f"segments.{index}"
+        found[key] = sel
+        values.append({"selector": key, "of": sel.of})
+    return WithSelectors(values, found)
+
+
+def _curve_refs(a) -> dict[str, str]:
+    """Sketch ids the curve reads: the planner checks each is a sketch."""
+    return {a[name]: "sketch" for name in ("sketch", "second_sketch") if a.get(name)}
+
+
+def _curve_soft_refs(a) -> list[str]:
+    return [*(a.get("through") or ()), *([a["direction"]] if a.get("direction") else [])]
+
+
+def _compile_curve(node: FeatureNode, state: CompileState):
+    a = node.args
+    sel = node.selectors
+    kind = a.get("kind")
+    helix = a["type"] == "helix"
+    kwargs = {
+        "curve_type": a["type"],
+        "points": [list(p) for p in a["points"]] if a.get("points") else None,
+        "closed": a.get("closed"),
+        "reference_points": [RefName(n) for n in a["through"]] if a.get("through") else None,
+        # A silhouette split line takes its direction plane in the ``sketch`` slot.
+        "sketch": RefName(a["sketch"]) if a.get("sketch") else None,
+        "defined_by": helix_defined_by(a) if helix else None,
+        "pitch": a.get("pitch"),
+        "height": a.get("height"),
+        "revolutions": a.get("revolutions"),
+        "start_angle": a.get("start_angle"),
+        "clockwise": a.get("clockwise"),
+        "reverse": a.get("reverse"),
+        "taper_angle": a.get("taper_angle"),
+        "taper_outward": a.get("taper_outward"),
+        "split_kind": kind if a["type"] == "split_line" else None,
+        "faces": SelectorArg("faces", many=True) if "faces" in sel else None,
+        "second_sketch": RefName(a["second_sketch"]) if a.get("second_sketch") else None,
+        "project_kind": kind if a["type"] == "projected" else None,
+        "bodies": SelectorArg("bodies", many=True) if "bodies" in sel else None,
+        "segments": [
+            {"sketch": RefName(g["of"]), "segments": SelectorArg(g["selector"], many=True)}
+            for g in a.get("segments") or ()
+        ]
+        or None,
+        "edges": SelectorArg("edges", many=True) if "edges" in sel else None,
+        "single_direction": a.get("single_direction"),
+        "unit": "m",
+    }
+    if a.get("direction"):
+        kwargs["sketch"] = RefName(a["direction"])
+    return [OpCall("curves.create_curve", kwargs)], 0
+
+
+_CURVE_VARIANTS = {
+    "xyz_points": "points ([[x, y, z], ...], at least 2); closed",
+    "reference_points": "through (ids of point ops, or names; at least 2); closed. Built as a curve "
+    "through the points' coordinates, not linked to the points",
+    "helix": "sketch (a circle); defined_by (pitch_revolution | height_revolution | height_pitch, "
+    "inferred from the two of pitch, height, revolutions given); start_angle, clockwise, reverse, "
+    "taper_angle, taper_outward",
+    "spiral": "sketch (a circle); pitch, revolutions (both required); start_angle, clockwise, reverse",
+    "split_line": "kind: projection (sketch, faces; single_direction, reverse) | silhouette (faces, "
+    "direction plane) | intersection (faces and/or bodies; best-effort: SolidWorks 2023 created none in "
+    "testing)",
+    "projected": "kind: sketch_on_faces (sketch, faces; reverse) | sketch_on_sketch (sketch, second_sketch)",
+    "composite": "segments ([{of: <sketch id>, ...}], sketch segments) and/or edges (connected, in order)",
+}
+
+
+# ---------------------------------------------------------------------------
 # specs
 # ---------------------------------------------------------------------------
 
@@ -491,7 +803,37 @@ def specs() -> dict:
             for kind, spec in SKETCH3D_FIELDS.items()
         },
     )
+    out["curve"] = OpSpec(
+        name="curve",
+        model=CurveOp,
+        produces="feature",
+        compile=_compile_curve,
+        result_key="feature",
+        summary="Curve feature: through XYZ points or reference points, helix, spiral, split line, "
+        "projected curve or composite curve (join sketch segments or edges into a sweep path).",
+        doc_types=_PART,
+        fields={
+            "pitch": "length",
+            "height": "length",
+            "revolutions": "scalar",
+            "start_angle": "angle",
+            "taper_angle": "angle",
+        },
+        selectors={"faces": "faces", "bodies": "bodies", "edges": "edges"},
+        normalize={
+            "points": _normalize_points,
+            "segments": _normalize_curve_segments,
+            "pitch": _positive("length"),
+            "height": _positive("length"),
+            "revolutions": _positive("scalar"),
+            "start_angle": lambda raw, convert, path: convert(raw, "angle", path),
+            "taper_angle": _positive("angle"),
+        },
+        refs=_curve_refs,
+        soft_refs=_curve_soft_refs,
+        variants=_CURVE_VARIANTS,
+    )
     return out
 
 
-__all__ = ["REF_SELECTORS", "specs"]
+__all__ = ["CURVE_FIELDS", "REF_SELECTORS", "helix_defined_by", "specs"]

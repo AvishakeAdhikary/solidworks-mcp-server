@@ -11,6 +11,7 @@
     "component": "ffbc612e6570d47f",
     "configuration": "0ec1129758ab5dfb",
     "coordinate_system": "a8e76e7a1cf8aa00",
+    "curve": "12509e2fe389e6d7",
     "cut": "3f2347f453fec7c9",
     "decal": "4c75ef8a25f271e8",
     "dimension": "5f86b4c8ef9b871b",
@@ -59,6 +60,7 @@
     "examples/sheet_metal_box.yaml": "50fa3dc96c91209f",
     "examples/two_part_assembly.yaml": "2a5325c274517d69",
     "skills/cad-plans/0": "7c8738100349708b",
-    "skills/part-design/0": "4e9ef4a693db28cf"
+    "skills/part-design/0": "4e9ef4a693db28cf",
+    "skills/part-design/1": "47657dc45d0958d0"
   }
 }

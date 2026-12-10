@@ -662,6 +662,20 @@ def _make_revolve(doc, manager, converter, angle, axis, unit):
     return report.value, report.signature or report.diagnostic()
 
 
+def _select_sweep_path(doc, name: str) -> bool:
+    """Select the sweep path (mark 4): a sketch, or any other curve feature (helix, composite curve,
+    projected curve, curve through points) by its tree name."""
+    if selection.select_by_id(doc, name, enums.SEL_STRING_SKETCH, append=True, mark=4):
+        return True
+    feature = compat.find_feature(doc, name)
+    if feature is None or compat.feature_type(feature) == "ProfileFeature":
+        return False
+    if not selection.select_feature(feature, append=True, mark=4):
+        return False
+    selection.ensure_last_mark(doc, 4)
+    return True
+
+
 def _make_sweep(doc, manager, profile_name, path_sketch):
     require(
         path_sketch,
@@ -680,7 +694,7 @@ def _make_sweep(doc, manager, profile_name, path_sketch):
     selection.clear(doc)
     if not selection.select_by_id(doc, profile_name, enums.SEL_STRING_SKETCH, mark=1):
         raise ToolError("PROFILE_NOT_FOUND", f"Profile sketch '{profile_name}' could not be selected.")
-    if not selection.select_by_id(doc, path_sketch, enums.SEL_STRING_SKETCH, append=True, mark=4):
+    if not _select_sweep_path(doc, path_sketch):
         available = [
             compat.feature_name(f)
             for f in compat.iter_features(doc)
