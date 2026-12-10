@@ -532,3 +532,35 @@ def test_browse_toolbox_documents_its_arguments():
     doc = server.browse_toolbox.__doc__
     for word in ("standard", "category", "part", "size", "fastener", "run_batch"):
         assert word in doc
+
+
+def test_project_fasteners_default_to_the_project_toolbox_folder(tmp_path):
+    from solidworks_mcp.dsl import project as dsl_project
+
+    raw = {
+        "version": 1,
+        "project": {"name": "Rig", "code": "RIG"},
+        "units": "mm",
+        "output_dir": str(tmp_path),
+        "documents": [
+            {
+                "id": "rig",
+                "type": "assembly",
+                "name": "Rig",
+                "plan": {
+                    "features": [
+                        {"repeat": {"count": 2, "as": "i"}, "features": [
+                            {"id": "Bolt_{i}", "op": "fastener", "standard": "ISO", "category": "Bolts",
+                             "part": "Hex Bolt", "size": "M8", "length": 30}]},
+                        {"id": "Nut", "op": "fastener", "standard": "ISO", "category": "Nuts", "part": "Nut",
+                         "size": "M8", "target_dir": "mine"},
+                    ]
+                },
+            }
+        ],
+    }  # fmt: skip
+    pir = dsl_project.prepare_project(raw, tmp_path)
+    calls = [c for step in pir.document("rig").steps for c in step.calls]
+    dirs = [c.kwargs["target_dir"] for c in calls if c.target == "toolbox.prepare_fastener"]
+    expected = str(tmp_path / "RIG_Rig" / "01_Parts" / "Toolbox Parts")
+    assert dirs == [expected, expected, "mine"]

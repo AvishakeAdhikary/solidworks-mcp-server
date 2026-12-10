@@ -847,6 +847,17 @@ def _configurations_of(session, path):
     return session.com.call(lambda: toolbox._open_configurations(session, path))
 
 
+def _toolbox_type_of(session, path):
+    from solidworks_mcp.com.compat import pm
+    from solidworks_mcp.ops import toolbox
+
+    def read():
+        with toolbox._opened(session, path, readonly=True) as (doc, _mine):
+            return pm(pm(doc, "Extension"), "ToolboxPartType")
+
+    return session.com.call(read)
+
+
 def test_toolbox_prepare_fasteners_and_insert_into_an_assembly(server, tmp_path):
     import os
 
@@ -870,6 +881,7 @@ def test_toolbox_prepare_fasteners_and_insert_into_an_assembly(server, tmp_path)
         assert result["configuration"] == config
         assert result["length"] == length
         assert config in _configurations_of(session, result["file_path"])
+        assert _toolbox_type_of(session, result["file_path"]) == toolbox.TOOLBOX_COPIED_PART
         assert result["size"] == "M8"
         assert not result.get("warnings")
     # the shared Toolbox master is not written
@@ -938,8 +950,11 @@ features:
         assert data["status"] == "done", data
         components = call(server.analyze_assembly, analysis_type="components")
         names = json.dumps(components)
-        assert "hex bolt gradeab_iso" in names.lower()
+        import os
+
+        assert "hex bolt gradeab_iso" not in names.lower()  # never the library master's file name
         assert "ISO 4014 - M8 x 40 x 22-N" in names
+        assert os.path.isfile(os.path.join(target, "ISO 4014 - M8 x 40 x 22-N.sldprt"))  # one file per size
         assert "Washer ISO 7089 - 8" in names
     finally:
         server.close_document(save=False, close_all=True)

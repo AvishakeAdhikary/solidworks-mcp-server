@@ -346,3 +346,34 @@ class TestReconcile:
         with pytest.raises(ToolError) as exc:
             session.com.call(reconcile.reconcile, session, self._record())
         assert exc.value.code == "RESUME_MISMATCH"
+
+
+class TestPlanDocumentStaysActive:
+    def test_a_step_that_activates_another_document_does_not_break_the_next(self, sw, store):
+        doc = part()
+        other = FakePart("Assem7")
+        session = sw(doc)
+        app = session.app
+        titles = {doc.title: doc, other.title: other}
+        app.handle("ActivateDoc3", lambda title, use_ui, option, errors: app.activate(titles[title]))
+        original = doc.FeatureManager.FeatureExtrusion3
+
+        def extrude_then_switch(*args):  # as a drawing view of an open model can do
+            made = original(*args)
+            app.activate(other)
+            return made
+
+        doc.FeatureManager.handle("FeatureExtrusion3", extrude_then_switch)
+        result = run(session, store)
+        assert result["ok"] is True, result
+        assert app.ActiveDoc is doc
+
+    def test_resume_ignores_completed_actions_that_name_nothing(self, sw, store):
+        from solidworks_mcp.execution import reconcile
+
+        doc = part()
+        session = sw(doc)
+        record = ExecutionRecord.new("p", [("_sheet", "h1")])
+        record.document = {"title": doc.title, "path": None}
+        record.nodes["_sheet"].status = "done"  # sheet, material, save: no sw_name
+        assert session.com.call(reconcile.reconcile, session, record) == {}

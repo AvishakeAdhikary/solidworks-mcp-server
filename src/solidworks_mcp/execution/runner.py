@@ -21,8 +21,8 @@ import logging
 import time
 from collections.abc import Callable
 
-from ..com import compat
-from ..com.compat import pm
+from ..com import compat, enums
+from ..com.compat import byref_int, pm
 from ..dsl import registry
 from ..dsl.errors import DslError
 from ..dsl.ir import PlanIR
@@ -174,6 +174,7 @@ class Runner:
     def __init__(self, session, store: CheckpointStore):
         self.session = session
         self.store = store
+        self._plan_doc = None
 
     # -- public ----------------------------------------------------------------
 
@@ -189,6 +190,7 @@ class Runner:
         session = self.session
         nodes = {n.id: n for n in ir.nodes}
         record, reconciled = self._start(ir, resume_from)
+        self._plan_doc = session.com.call(session.active_doc)
 
         timings: dict[str, float] = {}
         failure: dict | None = None
@@ -281,6 +283,7 @@ class Runner:
     def _run_step(self, ir: PlanIR, record: ExecutionRecord, node, step: CompiledStep) -> None:
         session = self.session
         node_record = record.nodes[step.node_id]
+        self._restore_plan_document()
         doc = session.active_doc()
         node_record.before_last = compat.last_feature_name(doc)
         node_record.status = PENDING
@@ -309,6 +312,23 @@ class Runner:
         node_record.status = DONE
         if ir.execution.get("name_features", True):
             self._rename_closed_sketches(ir, record, doc)
+
+    def _restore_plan_document(self) -> None:
+        """Bring the plan's document back to the front when a step left another one active.
+
+        Verified on 2023: placing a drawing view of an assembly that is already open can
+        leave the assembly active, and every later drawing step then fails.
+        """
+        app = getattr(self.session, "app", None)
+        plan_doc = self._plan_doc
+        title = pm(plan_doc, "GetTitle", default=None) if plan_doc is not None else None
+        if app is None or not title:
+            return
+        active = pm(app, "ActiveDoc", default=None)
+        if active is not None and pm(active, "GetTitle", default=None) == title:
+            return
+        errors = byref_int()
+        pm(app, "ActivateDoc3", title, False, enums.ACTIVATE_DONT_REBUILD, errors, default=None)
 
     def _materialize(self, call: OpCall, node, record: ExecutionRecord, results: list | None = None) -> dict:
         return {key: self._value(value, node, record, results or []) for key, value in call.kwargs.items()}

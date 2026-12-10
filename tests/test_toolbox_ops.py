@@ -450,7 +450,7 @@ def test_no_toolbox_folder(monkeypatch, tmp_path):
 
 def test_bolt_gets_a_copy_with_the_toolbox_configuration_name_and_driving_dimensions(world):
     result = prepare(world)
-    copy = world.project / "Toolbox Parts" / "hex bolt gradeab_iso.sldprt"
+    copy = world.project / "Toolbox Parts" / "ISO 4014 - M8 x 40 x 22-N.sldprt"  # one file per size
     assert result["route"] == "copy"
     assert result["created"] is True
     assert result["file_path"] == str(copy)
@@ -479,6 +479,8 @@ def test_bolt_gets_a_copy_with_the_toolbox_configuration_name_and_driving_dimens
     master = world.disk.get(master_path(world.data, BOLT_MASTER))
     assert master is None or master.get("saves", 0) == 0
     assert state["saves"] == 1
+    assert state["toolbox_type"] == toolbox.TOOLBOX_COPIED_PART  # never swapped for the library master
+    assert state["properties"] == {"Description": "ISO 4014 - M8 x 40 x 22-N"}
 
 
 def test_copy_is_a_real_copy_and_the_master_stays_read_only(world):
@@ -495,7 +497,8 @@ def test_documents_opened_here_are_closed_and_nothing_else(world):
     assert world.app.ActiveDoc is world.assembly
     assert not world.assembly.called("Save3")
     assert not world.assembly.called("Close")
-    assert set(world.app.closed) == {"hex bolt gradeab_iso.sldprt"}
+    assert set(world.app.closed) <= {"ISO 4014 - M8 x 40 x 22-N.sldprt", "hex bolt gradeab_iso.sldprt"}
+    assert "ISO 4014 - M8 x 40 x 22-N.sldprt" in world.app.closed
 
 
 def test_second_call_reuses_the_copy_and_configuration(world):
@@ -508,12 +511,13 @@ def test_second_call_reuses_the_copy_and_configuration(world):
     assert world.disk[first["file_path"]]["saves"] == saves
 
 
-def test_a_second_size_goes_into_the_same_copy(world):
+def test_a_second_size_gets_its_own_copy(world):
     first = prepare(world)
     second = prepare(world, size="M6", length=0.03)
-    assert second["file_path"] == first["file_path"]
+    assert Path(second["file_path"]).name == "ISO 4014 - M6 x 30 x 18-N.sldprt"
     assert second["configuration"] == "ISO 4014 - M6 x 30 x 18-N"
-    assert len(world.disk[first["file_path"]]["configurations"]) == 4
+    assert len(world.disk[first["file_path"]]["configurations"]) == 3
+    assert len(world.disk[second["file_path"]]["configurations"]) == 3
 
 
 def test_thread_length_picks_the_full_thread_variant(world):
@@ -669,11 +673,12 @@ def test_a_copy_that_is_already_open_and_clean_is_used_and_left_open(world):
     first = prepare(world)
     from fakes import FakeToolboxPart
 
+    world.disk[first["file_path"]]["configurations"].remove(first["configuration"])  # the size is missing
     held = FakeToolboxPart(first["file_path"], world.disk[first["file_path"]])
     world.app.open_docs[first["file_path"]] = held
-    second = prepare(world, size="M6", length=0.03)
+    second = prepare(world)
     assert second["created"] is True
-    assert "M6" in " ".join(world.disk[first["file_path"]]["configurations"])
+    assert first["configuration"] in world.disk[first["file_path"]]["configurations"]
     assert first["file_path"] in world.app.open_docs  # not closed: the user had it open
 
 
@@ -681,11 +686,12 @@ def test_a_copy_that_is_open_with_unsaved_changes_is_not_touched(world):
     first = prepare(world)
     from fakes import FakeToolboxPart
 
+    world.disk[first["file_path"]]["configurations"].remove(first["configuration"])  # the size is missing
     held = FakeToolboxPart(first["file_path"], world.disk[first["file_path"]])
     held.dirty = True
     world.app.open_docs[first["file_path"]] = held
     saves = world.disk[first["file_path"]]["saves"]
-    err = error(world, size="M6", length=0.03)
+    err = error(world)
     assert err.code == "TOOLBOX_COPY_BUSY"
     assert "Save or close" in err.hint
     assert world.disk[first["file_path"]]["saves"] == saves
@@ -700,12 +706,14 @@ def test_a_copy_that_is_open_with_unsaved_changes_is_not_touched(world):
 
 def test_relative_target_dir_is_next_to_the_assembly(world):
     result = prepare(world, target_dir="fasteners/iso")
-    assert result["file_path"] == str(world.project / "fasteners" / "iso" / "hex bolt gradeab_iso.sldprt")
+    assert result["file_path"] == str(
+        world.project / "fasteners" / "iso" / "ISO 4014 - M8 x 40 x 22-N.sldprt"
+    )
 
 
 def test_absolute_target_dir_is_used_as_given(world, tmp_path):
     result = prepare(world, target_dir=str(tmp_path / "elsewhere"))
-    assert result["file_path"] == str(tmp_path / "elsewhere" / "hex bolt gradeab_iso.sldprt")
+    assert result["file_path"] == str(tmp_path / "elsewhere" / "ISO 4014 - M8 x 40 x 22-N.sldprt")
 
 
 def test_unsaved_assembly_uses_a_temp_folder_and_says_so(world, tmp_path):
@@ -770,3 +778,12 @@ def test_parts_that_share_a_name_are_told_apart_by_title(world, data):
     chosen = prepare(world, category=NUTS, part="Style 1 (4032) [Other Nut Title]", length=None)
     assert chosen["configuration"] == "Hexagon Nut ISO - 4032 - M8"
     assert prepare(world, category=NUTS, part="Other Nut Title", length=None)["created"] is False
+
+
+def test_each_size_is_its_own_file_and_inch_names_are_file_safe(world):
+    m8 = prepare(world)
+    m8_long = prepare(world, length=0.05)
+    assert m8["file_path"] != m8_long["file_path"]
+    assert toolbox._copy_path("d", "x/hex.sldprt", 'Hex Bolt 1/4-20 x 1"') == os.path.join(
+        "d", "Hex Bolt 1_4-20 x 1_.sldprt"
+    )

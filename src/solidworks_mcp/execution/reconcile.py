@@ -37,7 +37,9 @@ def reconcile(session, record: ExecutionRecord) -> dict:
         )
 
     names = compat.tree_names(doc)
-    missing = [i for i in record.ids_with(DONE) if record.nodes[i].sw_name not in names]
+    # Actions (sheet, material, save, ...) leave nothing named in the tree: nothing to find.
+    named = [i for i in record.ids_with(DONE) if record.nodes[i].sw_name]
+    missing = [i for i in named if record.nodes[i].sw_name not in names]
     if missing:
         raise ToolError(
             "RESUME_MISMATCH",

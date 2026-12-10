@@ -1583,6 +1583,12 @@ class FakeToolboxPart(FakePart):
         self.ConfigurationManager = FakeConfigurationManager(self)
         for name in ("ThreadCosmetic", "ThreadSchematic"):
             self.add_feature(FakeFeature(name, "Thread"))
+        self.properties = dict(state.get("properties", {}))
+        props = FakeComObject().handle(
+            "Add3", lambda name, kind, value, option: self.properties.update({name: value}) or 0
+        )
+        self.Extension.handle("CustomPropertyManager", lambda configuration: props)
+        self.Extension.ToolboxPartType = state.get("toolbox_type", 1)  # a library (standard) part
 
     def GetConfigurationNames(self):
         return tuple(self.configurations)
@@ -1605,6 +1611,8 @@ class FakeToolboxPart(FakePart):
         self.state["configurations"] = list(self.configurations)
         self.state["values"] = {k: dict(v) for k, v in self.dimension_values.items()}
         self.state["saves"] = self.state.get("saves", 0) + 1
+        self.state["toolbox_type"] = self.Extension.ToolboxPartType
+        self.state["properties"] = dict(self.properties)
         self.dirty = False
         return True
 

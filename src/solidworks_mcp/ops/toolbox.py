@@ -835,12 +835,43 @@ def _save(doc) -> None:
         )
 
 
+#: swToolboxPartType_e.swToolboxCopiedPart: SolidWorks then never swaps the copy for the library master.
+TOOLBOX_COPIED_PART = 2
+_UNSAFE = re.compile(r'[<>:"/\\|?*]+')
+
+
+def _mark_copy(doc, description: str) -> None:
+    """Flag the copy as a copied Toolbox part and give it the Description a BOM shows."""
+    extension = pm(doc, "Extension", default=None)
+    if extension is None:
+        return
+    try:
+        extension.ToolboxPartType = TOOLBOX_COPIED_PART
+    except Exception:  # noqa: BLE001 - older builds: the copy still works, only unflagged
+        pass
+    props = pm(extension, "CustomPropertyManager", "", default=None)
+    if props is not None:
+        # Add3(name, swCustomInfoText, value, swCustomPropertyReplaceValue)
+        pm(props, "Add3", "Description", 30, description, 2, default=None)
+
+
+def _copy_path(dest_dir: str, master: str, configuration: str) -> str:
+    """One file per size, named after its configuration, as Toolbox's own copied parts are.
+
+    A copy never shares the master's file name: SolidWorks resolves references by name and
+    would load the library master (at its preview size) instead.
+    """
+    stem = _UNSAFE.sub("_", configuration).strip(" .") or os.path.splitext(os.path.basename(master))[0]
+    return os.path.join(dest_dir, stem + os.path.splitext(master)[1])
+
+
 def _build_configuration(doc, recipe: _Recipe, factor: float) -> list[str]:
     _add_configuration(doc, recipe.name)
     warnings = _set_dimensions(doc, recipe, factor)
     _suppress_threads(doc, recipe.suppress)
     compat.invoke_any(doc, [("EditRebuild3", ())])
     warnings += _verify_dimensions(doc, recipe, factor)
+    _mark_copy(doc, recipe.name)
     _save(doc)
     return warnings
 
@@ -852,7 +883,7 @@ def _writable(path: str) -> None:
 def _copy_configuration(session, master: str, dest_dir: str, recipe: _Recipe, factor: float) -> dict:
     """Route 3: the sized configuration in a copy of the master. Idempotent."""
     os.makedirs(dest_dir, exist_ok=True)
-    copy = os.path.join(dest_dir, os.path.basename(master))
+    copy = _copy_path(dest_dir, master, recipe.name)
     fresh = not os.path.isfile(copy)
     try:
         if fresh:
@@ -978,8 +1009,10 @@ def prepare_fastener(
     3. a copy of the master in ``target_dir`` (default: a ``Toolbox Parts`` folder next to the
        active assembly; the system temp folder when the assembly is unsaved) with a configuration
        made from the database row: named as Toolbox names it (``ISO 4014 - M8 x 40 x 22-N``), its
-       dimensions set from the size row, rebuilt and saved. An existing copy and configuration is
-       reused. The shared Toolbox is never written; documents of the user are never saved or closed.
+       dimensions set from the size row, rebuilt and saved. The copy is one file per size, named
+       after that configuration, flagged as a copied Toolbox part, with a ``Description``. An
+       existing copy and configuration is reused. The shared Toolbox is never written; documents
+       of the user are never saved or closed.
 
     ``length`` is in ``unit`` (metres from the DSL); ``thread_length`` (optional, same unit) picks
     one of several thread lengths of a bolt, the shortest standard one by default. Standard,

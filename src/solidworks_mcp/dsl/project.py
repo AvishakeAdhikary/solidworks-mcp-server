@@ -469,9 +469,23 @@ def _resolve_refs(item: dict, by_id: dict) -> tuple[dict, list[str]]:
     return plan, deps
 
 
+def _fastener_dirs(features, folder: str) -> None:
+    """Give every ``fastener`` without a ``target_dir`` the project's purchased-parts folder,
+    so sized Toolbox copies live in the project, never in a temporary folder."""
+    for feature in features or ():
+        if not isinstance(feature, dict):
+            continue
+        if feature.get("op") == "fastener" and not feature.get("target_dir"):
+            feature["target_dir"] = folder
+        _fastener_dirs(feature.get("features"), folder)
+
+
 def _append_ops(item: dict, plan: dict, spec: ProjectSpec, naming: layout.Naming) -> None:
     entry = item["entry"]
     features = list(plan.get("features") or [])
+    if item["type"] == "assembly":
+        purchased = naming.root / naming.folders.get("purchased", naming.folders.get("part", ""))
+        _fastener_dirs(features, str(purchased / "Toolbox Parts"))
     if entry.sheet is not None:
         features.insert(0, {**entry.sheet, "id": "_sheet", "op": "sheet"})
     if spec.execution.properties and item["type"] != "drawing":
