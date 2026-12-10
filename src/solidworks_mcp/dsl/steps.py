@@ -62,6 +62,9 @@ TARGETS = frozenset(
         "weldments.end_cap",
         "weldments.gusset",
         "weldments.weld_bead",
+        # Toolbox fasteners and add-ins.
+        "toolbox.prepare_fastener",
+        "addins.add_addin",
     }
 )
 

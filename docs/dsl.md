@@ -100,6 +100,7 @@ execution: {stop_on_error: true, name_features: true, rebuild_each: false}
 | `edge_flange` | part | `edge`* (selector), `length`*, `angle`=90, `position` | `sheet_metal_feature(edge_flange)` |
 | `hem` | part | `edges`*, `type` (open/closed/tear_drop/rolled/double), `position` (inside/outside), `length`, `gap`, `angle`, `radius`, `reverse` | `sheet_metal_feature(hem)` |
 | `component` | assembly | `file`*, `position` `[x, y, z]`, `configuration`, `fixed` | `insert_component` |
+| `fastener` | assembly | `standard`*, `category`*, `part`*, `size`* (words from `browse_toolbox`), `length`, `position` `[x, y, z]`, `fixed`, `target_dir` | `prepare_fastener`, then `insert_component` |
 | `mate` | assembly | `type`*, `entities`*, `alignment`, `flip`, `distance`, `angle`, `options` | `add_mate` |
 | `sweep` / `loft` | part | `profile`* + `path`* / `profiles`* (two or more) | `extrude_feature` |
 | `rib` | part | `profile`* (open sketch), `thickness`* | `create_rib` |
@@ -120,6 +121,7 @@ execution: {stop_on_error: true, name_features: true, rebuild_each: false}
 | `export` | all | `formats`*, `path`* | `export_document` |
 | `scene` / `decal` / `render` | part, assembly | as the tools of the same name | `ops/rendering.py` |
 | `macro` | all | `file`*, `module`*, `procedure` | `run_macro` |
+| `addin` | all | `name`* (title, GUID or DLL path), `load_at_startup` | `add_addin` |
 
 `save` also applies to drawings. `sketch` additionally takes `constraints`
 (`[{type, points: [[x, y], ...]}]`) and `dimensions` (`[{at: [x, y], value, angle?, label_offset?}]`).

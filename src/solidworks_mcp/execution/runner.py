@@ -28,6 +28,7 @@ from ..dsl.errors import DslError
 from ..dsl.ir import PlanIR
 from ..dsl.steps import CompiledStep, NodeName, OpCall, RefName, SelectorArg, StepResult
 from ..ops import (
+    addins,
     assemblies,
     documents,
     drawings,
@@ -42,6 +43,7 @@ from ..ops import (
     sketch3d,
     sketches,
     tables,
+    toolbox,
     weldments,
 )
 from ..util.result import ToolError
@@ -97,6 +99,9 @@ TARGETS: dict[str, Callable[..., dict]] = {
     "weldments.end_cap": weldments.end_cap,
     "weldments.gusset": weldments.gusset,
     "weldments.weld_bead": weldments.weld_bead,
+    # Toolbox fasteners and add-ins.
+    "toolbox.prepare_fastener": toolbox.prepare_fastener,
+    "addins.add_addin": addins.add_addin,
 }
 
 

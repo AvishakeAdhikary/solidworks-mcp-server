@@ -190,6 +190,7 @@ NEW_TOOLS = {
     "browse_hole_wizard",
     "list_drawing_resources",
     "browse_weldment_profiles",
+    "browse_toolbox",
 }
 
 

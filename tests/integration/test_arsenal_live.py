@@ -761,3 +761,184 @@ def test_weldment_weld_bead_between_two_members(server):
         assert "Weld Folder" in _tree(server)
     finally:
         call(server.close_document, save=False, close_all=True)
+
+
+# ---------------------------------------------------------------------------
+# Toolbox fasteners (ops/toolbox.py). Needs the Toolbox data folder (C:\SOLIDWORKS Data).
+# ---------------------------------------------------------------------------
+
+ISO = "ISO"
+HEX_BOLTS = "Bolts and Screws/Hex Bolts and Screws"
+HEX_BOLT = "Hex Bolt Grade AB (4014)"
+HEX_NUTS = "Nuts/Hex Nuts"
+HEX_NUT = "Style 1 (4032)"
+WASHERS = "Washers/Plain Washers"
+WASHER = "Normal - A (7089)"
+
+
+def _toolbox_or_skip(session):
+    from solidworks_mcp.ops import libraries
+
+    paths = session.com.call(libraries.toolbox_paths, session.app)
+    if not (paths["browser"] and paths["database"]):
+        pytest.skip("The SOLIDWORKS Toolbox data folder (browser tree + swbrowser.sldedb) is not installed.")
+
+
+def test_toolbox_browse_every_level(server):
+    from solidworks_mcp.ops import toolbox
+
+    session = server.SESSION
+    _toolbox_or_skip(session)
+    top = _run(session, toolbox.browse)
+    assert ISO in top["standards"]
+    assert top["paths"]["database"]
+    assert "addin" in top
+    standard = _run(session, toolbox.browse, "iso")
+    assert HEX_BOLTS in standard["categories"]
+    assert HEX_NUTS in standard["categories"]
+    bolts = _run(session, toolbox.browse, ISO, HEX_BOLTS)
+    assert HEX_BOLT in [p["name"] for p in bolts["parts"]]
+    assert all(p["path"].lower().endswith(".sldprt") for p in bolts["parts"])
+    bolt = _run(session, toolbox.browse, ISO, HEX_BOLTS, HEX_BOLT)
+    assert "M8" in bolt["sizes"]
+    assert 40.0 in bolt["lengths"]
+    assert bolt["units"] == "mm"
+    sized = _run(session, toolbox.browse, ISO, HEX_BOLTS, HEX_BOLT, "m8")
+    assert sized["size"] == "M8"
+    assert 40.0 in sized["lengths"]
+    assert "op: fastener" in sized["snippet"]
+    assert "M8" in sized["snippet"]
+    nut = _run(session, toolbox.browse, ISO, HEX_NUTS, HEX_NUT, "M8")
+    assert nut["lengths"] == []
+    assert "length:" not in nut["snippet"]
+    washer = _run(session, toolbox.browse, ISO, "Washers", WASHER, "M8")
+    assert washer["size"] == "M8"
+    assert "M8" in washer["sizes"]
+    assert washer["category"] == "Washers"
+
+
+def _prepare_all(session, target):
+    from solidworks_mcp.ops import toolbox
+
+    def prepare(category, part, **extra):
+        return _run(
+            session,
+            toolbox.prepare_fastener,
+            standard=ISO,
+            category=category,
+            part=part,
+            size="M8",
+            target_dir=str(target),
+            unit="m",
+            **extra,
+        )
+
+    return [
+        prepare(HEX_BOLTS, HEX_BOLT, length=0.04),
+        prepare(HEX_NUTS, HEX_NUT),
+        prepare(WASHERS, WASHER),
+    ]
+
+
+def _configurations_of(session, path):
+    from solidworks_mcp.ops import toolbox
+
+    return session.com.call(lambda: toolbox._open_configurations(session, path))
+
+
+def test_toolbox_prepare_fasteners_and_insert_into_an_assembly(server, tmp_path):
+    import os
+
+    from solidworks_mcp.ops import assemblies, toolbox
+    from solidworks_mcp.util.result import ToolError
+
+    session = server.SESSION
+    _toolbox_or_skip(session)
+    call(server.close_document, save=False, close_all=True)
+    target = tmp_path / "Toolbox Parts"
+    bolt, nut, washer = _prepare_all(session, target)
+    for result, config, length in (
+        (bolt, "ISO 4014 - M8 x 40 x 22-N", 0.04),
+        (nut, "Hexagon Nut ISO - 4032 - M8 - W - N", None),
+        (washer, "Washer ISO 7089 - 8", None),
+    ):
+        assert result["route"] == "copy"
+        assert result["created"] is True
+        assert os.path.isfile(result["file_path"])
+        assert str(target) in result["file_path"]
+        assert result["configuration"] == config
+        assert result["length"] == length
+        assert config in _configurations_of(session, result["file_path"])
+        assert result["size"] == "M8"
+        assert not result.get("warnings")
+    # the shared Toolbox master is not written
+    assert "ISO 4014 - M8 x 40 x 22-N" not in _configurations_of(session, bolt["master"])
+    # idempotent: a second call reuses the copy and configuration
+    again = _prepare_all(session, target)
+    assert [r["created"] for r in again] == [False, False, False]
+    assert [r["file_path"] for r in again] == [bolt["file_path"], nut["file_path"], washer["file_path"]]
+    # a length that is not in the catalog fails with the lengths in the hint
+    with pytest.raises(ToolError) as caught:
+        _run(
+            session,
+            toolbox.prepare_fastener,
+            standard=ISO,
+            category=HEX_BOLTS,
+            part=HEX_BOLT,
+            size="M8",
+            length=0.041,
+            target_dir=str(target),
+            unit="m",
+        )
+    assert caught.value.code == "TOOLBOX_SIZE_UNAVAILABLE"
+    assert "40" in caught.value.hint
+    # all three go into a new assembly
+    call(server.new_document, doc_type="assembly")
+    try:
+        count = 0
+        for result in (bolt, nut, washer):
+            inserted = _run(
+                session,
+                assemblies.insert_component,
+                result["file_path"],
+                configuration=result["configuration"],
+                position=[count * 0.03, 0, 0],
+                unit="m",
+            )
+            count = inserted["component_count"]
+            assert inserted["configuration"] == result["configuration"]
+        assert count == 3
+    finally:
+        call(server.close_document, save=False, close_all=True)
+
+
+def test_fastener_ops_through_an_assembly_plan(server, tmp_path):
+    session = server.SESSION
+    _toolbox_or_skip(session)
+    part = _save_part(server, PLATE, tmp_path / "plate.sldprt")
+    posix = part.replace("\\", "/")
+    target = (tmp_path / "Toolbox Parts").as_posix()
+    plan = f"""
+version: 1
+document: {{type: assembly, mode: new}}
+units: mm
+features:
+  - {{id: Plate_1, op: component, file: "{posix}", fixed: true}}
+  - {{id: Bolt_1, op: fastener, standard: ISO, category: "Bolts and Screws/Hex Bolts and Screws",
+     part: "Hex Bolt Grade AB (4014)", size: M8, length: 40, position: [0, 0, 60], target_dir: "{target}"}}
+  - {{id: Nut_1, op: fastener, standard: ISO, category: "Nuts/Hex Nuts", part: "Style 1 (4032)",
+     size: M8, position: [0, 0, -60], target_dir: "{target}"}}
+  - {{id: Washer_1, op: fastener, standard: ISO, category: "Washers/Plain Washers",
+     part: "Normal - A (7089)", size: M8, position: [40, 0, 60], target_dir: "{target}"}}
+"""
+    call(server.close_document, save=False, close_all=True)
+    try:
+        data = call(server.execute_cad_plan, plan=plan)
+        assert data["status"] == "done", data
+        components = call(server.analyze_assembly, analysis_type="components")
+        names = json.dumps(components)
+        assert "hex bolt gradeab_iso" in names.lower()
+        assert "ISO 4014 - M8 x 40 x 22-N" in names
+        assert "Washer ISO 7089 - 8" in names
+    finally:
+        server.close_document(save=False, close_all=True)

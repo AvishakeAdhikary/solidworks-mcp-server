@@ -300,7 +300,7 @@ def _compile_configuration(node: FeatureNode, state: CompileState):
 
 
 # ---------------------------------------------------------------------------
-# any document: properties, export, macro
+# any document: properties, export, macro, addin
 # ---------------------------------------------------------------------------
 
 
@@ -341,6 +341,24 @@ def _compile_macro(node: FeatureNode, state: CompileState):
     a = node.args
     kwargs = {"file_path": a["file"], "module": a["module"], "procedure": a["procedure"]}
     return [OpCall("scripting.run_macro", kwargs)], 0
+
+
+class AddinOp(FeatureBase):
+    op: Literal["addin"]
+    #: The add-in's title, GUID or DLL path, as ``add_addin`` accepts it.
+    name: StrictStr
+    #: ``add_addin``'s ``load_at_startup``. Changing it needs the user (the server never
+    #: writes the registry), so it fails with ``REQUIRES_USER_ACTION``; leave it out to
+    #: load the add-in for this session.
+    load_at_startup: StrictBool | None = None
+
+
+def _compile_addin(node: FeatureNode, state: CompileState):
+    a = node.args
+    kwargs: dict = {"identifier": a["name"]}
+    if a.get("load_at_startup") is not None:
+        kwargs["load_at_startup"] = a["load_at_startup"]
+    return [OpCall("addins.add_addin", kwargs)], 0
 
 
 # ---------------------------------------------------------------------------
@@ -782,6 +800,15 @@ def specs() -> dict[str, OpSpec]:
             compile=_compile_macro,
             result_key=None,
             summary="Run an existing SolidWorks macro (.swp/.swb/.dll) as a plan step.",
+            doc_types=_ALL,
+        ),
+        "addin": OpSpec(
+            name="addin",
+            model=AddinOp,
+            produces="action",
+            compile=_compile_addin,
+            result_key=None,
+            summary="Load a SolidWorks add-in (Toolbox, Weldments, ...) by title, GUID or DLL path.",
             doc_types=_ALL,
         ),
         "sheet_metal": OpSpec(

@@ -1513,3 +1513,142 @@ def install_profile_library(app: FakeApp, root, configurations: dict[str, list[s
     app.handle("OpenDoc6", open_doc)
     app.handle("CloseDoc", lambda title: app.closed.append(title))
     app.handle("ActivateDoc3", lambda title, flag, option, errors: app.documents[0])
+
+
+# ---------------------------------------------------------------------------
+# Toolbox master parts and their copies (ops/toolbox.py)
+# ---------------------------------------------------------------------------
+
+
+class FakeDimension(FakeComObject):
+    """``IDimension`` of a Toolbox part: a value per configuration."""
+
+    def __init__(self, doc: FakeToolboxPart, name: str, dimension_type: int = 3):
+        super().__init__()
+        self.doc = doc
+        self.name = name
+        self.dimension_type = dimension_type
+
+    @property
+    def SystemValue(self):
+        return self.doc.dimension_values[self.doc.active][self.name]
+
+    def SetSystemValue3(self, value, which, names):
+        self.doc.dimension_values[self.doc.active][self.name] = float(value)
+        self.doc.dirty = True
+        return 0
+
+    def GetSystemValue3(self, which, names):
+        return (self.doc.dimension_values[self.doc.active][self.name],)
+
+    def GetType(self):
+        return self.dimension_type
+
+
+class FakeConfigurationManager(FakeComObject):
+    def __init__(self, doc: FakeToolboxPart):
+        super().__init__()
+        self.doc = doc
+
+    @property
+    def ActiveConfiguration(self):
+        return type("Config", (), {"Name": self.doc.active})()
+
+    def AddConfiguration2(self, name, comment, alternate, options, parent, description, rebuild):
+        doc = self.doc
+        if name in doc.configurations:
+            return None
+        doc.configurations.append(name)
+        doc.dimension_values[name] = dict(doc.dimension_values.get(parent) or doc.dimension_values["Default"])
+        doc.active = name
+        doc.dirty = True
+        return object()
+
+
+class FakeToolboxPart(FakePart):
+    """A Toolbox master (or a copy of one): configurations and named dimensions per configuration.
+
+    ``state`` is the on-disk content shared by every open of the same path:
+    ``{"configurations": [...], "values": {configuration: {dimension: value}}, "saves": n}``.
+    """
+
+    def __init__(self, path: str, state: dict):
+        super().__init__(path_title(path), default_planes=False)
+        self.path = path
+        self.state = state
+        self.configurations = list(state["configurations"])
+        self.dimension_values = {k: dict(v) for k, v in state["values"].items()}
+        self.active = self.configurations[0]
+        self.dirty = False
+        self.ConfigurationManager = FakeConfigurationManager(self)
+        for name in ("ThreadCosmetic", "ThreadSchematic"):
+            self.add_feature(FakeFeature(name, "Thread"))
+
+    def GetConfigurationNames(self):
+        return tuple(self.configurations)
+
+    def ShowConfiguration2(self, name):
+        if name not in self.configurations:
+            return False
+        self.active = name
+        return True
+
+    def Parameter(self, name):
+        if name not in self.dimension_values["Default"]:
+            return None
+        return FakeDimension(self, name)
+
+    def GetSaveFlag(self):
+        return self.dirty
+
+    def Save3(self, options, errors, warnings):
+        self.state["configurations"] = list(self.configurations)
+        self.state["values"] = {k: dict(v) for k, v in self.dimension_values.items()}
+        self.state["saves"] = self.state.get("saves", 0) + 1
+        self.dirty = False
+        return True
+
+
+def install_toolbox_files(
+    app: FakeApp, dimensions: dict[str, float], configurations=("Default", "PreviewCfg")
+):
+    """Open ``.sldprt`` files as :class:`FakeToolboxPart` s. Returns ``disk`` (path -> state).
+
+    Every file starts with ``configurations`` and the named ``dimensions`` (metres) in each.
+    ``app.opened`` / ``app.closed`` record the opens and the closes; ``app.open_docs`` holds what is
+    open now. A path that is not a file, or whose title is open from another folder, opens as null.
+    """
+    import os
+
+    disk: dict[str, dict] = {}
+    app.disk = disk
+    app.opened: list[str] = []
+    app.closed: list[str] = []
+    app.open_docs: dict[str, FakeToolboxPart] = {}
+
+    def open_doc(path, doc_type, options, config, errors, warnings):
+        path = str(path)
+        if not os.path.isfile(path):
+            return None
+        state = disk.setdefault(
+            path,
+            {"configurations": list(configurations), "values": {c: dict(dimensions) for c in configurations}},
+        )
+        if any(d.title == path_title(path) and d.path != path for d in app.open_docs.values()):
+            return None  # swFileWithSameTitleAlreadyOpenError (65536): same title, another folder
+        app.opened.append(path)
+        doc = FakeToolboxPart(path, state)
+        app.open_docs[path] = doc
+        return doc
+
+    def close_doc(title):
+        app.closed.append(title)
+        for path, doc in list(app.open_docs.items()):
+            if doc.title == title:
+                del app.open_docs[path]
+
+    app.handle("OpenDoc6", open_doc)
+    app.handle("GetOpenDocumentByName", lambda path: app.open_docs.get(str(path)))
+    app.handle("CloseDoc", close_doc)
+    app.handle("ActivateDoc3", lambda title, flag, option, errors: None)
+    return disk

@@ -6,7 +6,7 @@ operation onto the STA COM thread, wrap the outcome in the standard envelope. Th
 ``@tool`` decorator does the marshalling and error handling so each tool body stays
 about the SolidWorks work.
 
-Tool inventory (57 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
+Tool inventory (58 tools, deliberately deduplicated -- five ``draw_*`` tools collapse
 into one batch ``add_sketch_entities``, six drawing tools into two, and separate
 extrude/cut/revolve/sweep/loft tools into one ``extrude_feature``). The tests list
 every name (``tests/test_tool_surface.py``); ``docs/tools.md`` is generated:
@@ -31,7 +31,7 @@ Assemblies              ``insert_component``, ``add_mate``, ``analyze_assembly``
 Analysis                ``analyze_model``, ``analyze_drawing``, ``get_selection``,
                         ``compare_documents``
 Catalogs                ``browse_hole_wizard``, ``list_drawing_resources``,
-                        ``browse_weldment_profiles``
+                        ``browse_weldment_profiles``, ``browse_toolbox``
 Rendering               ``appearance``, ``scene``, ``decal``, ``render``
 Add-ins                 ``add_addin``, ``remove_addin``
 Scripting               ``execute_python``, ``run_macro``
@@ -77,6 +77,7 @@ from .ops import (
     sheetmetal,
     sheets,
     sketches,
+    toolbox,
     weldments,
 )
 from .skills import (
@@ -2521,6 +2522,65 @@ def browse_weldment_profiles(standard: str | None = None, profile_type: str | No
     else:
         message = f"{len(data.get('standards', []))} weldment profile standard(s)."
     return R.ok("browse_weldment_profiles", message, data)
+
+
+@mcp.tool()
+def browse_toolbox(
+    standard: str | None = None,
+    category: str | None = None,
+    part: str | None = None,
+    size: str | None = None,
+) -> str:
+    """List the Toolbox fasteners the ``fastener`` plan op inserts: standards, categories, parts, sizes.
+
+    Read-only; SolidWorks need not be running (the installation's default Toolbox data
+    folder is read then, and the result carries a ``note``). Walk the tree one level at a
+    time. With no arguments: the Toolbox paths, whether the Toolbox add-in is loaded and the
+    standards. With ``standard``: its categories (``Bolts and Screws/Hex Head``, ``Nuts``,
+    ``Washers``, ...). With ``category``: its parts. With ``part``: its sizes (and lengths)
+    and the configurations the master file already has. With ``size``: the lengths for that
+    size and a ready-to-paste ``fastener`` op. Use the names exactly as listed. Never model a
+    standard fastener by hand: call this, then add a ``fastener`` op to the assembly plan.
+    Callable inside ``run_batch``.
+
+    Args:
+        standard: A Toolbox standard, e.g. ``ISO``, ``ANSI Inch``, ``DIN``.
+        category: A category of that standard. Needs ``standard``.
+        part: A part of that category. Needs ``category``.
+        size: A size of that part, e.g. ``M8``. Needs ``part``.
+    """
+    try:
+        _check_toolbox_order(standard, category, part, size)
+        args = (standard, category, part, size)
+        if SESSION.app is None:
+            data = toolbox.browse(SESSION, *args)
+        else:
+            data = SESSION.com.call(toolbox.browse, SESSION, *args, timeout=30.0)
+    except BaseException as exc:  # noqa: BLE001
+        return R.from_exception("browse_toolbox", exc)
+    if "snippet" in data:
+        message = f"Toolbox size {size} of {part}: {len(data.get('lengths') or [])} length(s)."
+    elif "sizes" in data:
+        message = f"{len(data['sizes'])} size(s) for {part}."
+    elif "parts" in data:
+        message = f"{len(data['parts'])} part(s) in {standard} / {category}."
+    elif "categories" in data:
+        message = f"{len(data['categories'])} category(ies) for {standard}."
+    else:
+        message = f"{len(data.get('standards', []))} Toolbox standard(s)."
+    return R.ok("browse_toolbox", message, data)
+
+
+def _check_toolbox_order(standard, category, part, size) -> None:
+    """Each browse_toolbox argument needs the one before it."""
+    chain = (("standard", standard), ("category", category), ("part", part), ("size", size))
+    for (earlier, earlier_value), (name, value) in zip(chain, chain[1:], strict=False):
+        if value is not None and earlier_value is None:
+            raise R.ToolError(
+                "INVALID_PARAMETER",
+                f"{name} needs {earlier}.",
+                hint=f"Call browse_toolbox() for the standards, then add {earlier}=..., one level at a time.",
+            )
 
 
 #: Tools run_batch will not dispatch: itself (no nesting).

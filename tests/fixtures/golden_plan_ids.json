@@ -1,5 +1,6 @@
 {
   "examples": {
+    "addin": "3d3562c1a2a43c71",
     "advanced_hole": "6c0a2dc581f97074",
     "annotate": "50c101cd9458b1cb",
     "appearance": "55e052185fe1699e",
@@ -19,6 +20,7 @@
     "explode": "c149cbc1e94f83a6",
     "export": "63d358478d71f6fd",
     "extrude": "0c07332b4ef1390c",
+    "fastener": "63e266ea22e87ae4",
     "fillet": "b194f3b95a9ba359",
     "gusset": "2ad6ae2bc0c5ea7a",
     "hem": "8b510623650ed752",

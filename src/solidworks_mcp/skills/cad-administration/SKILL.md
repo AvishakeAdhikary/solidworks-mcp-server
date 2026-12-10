@@ -54,7 +54,12 @@ Several agents or sub-agents may drive one SolidWorks:
 
 ## Add-ins, macros and settings
 
-* `add_addin` / `remove_addin`, by name or GUID, with `load_at_startup` when asked.
+* `add_addin` / `remove_addin`, by name or GUID, with `load_at_startup` when asked. In a plan,
+  the `addin` op (`{id: Toolbox_On, op: addin, name: "SOLIDWORKS Toolbox Library"}`) loads one
+  at the start of a part, assembly or drawing plan.
+* The Toolbox and Weldments add-ins load on demand when a `fastener` or weldment op needs
+  them, so an explicit `addin` step is rarely required. Whether Toolbox is loaded shows in
+  `browse_toolbox()`. `load_at_startup` changes the registry, so it needs the user.
 * `run_macro(file_path, module, procedure)`, or the `macro` plan op, only for a reviewed
   macro the user names. Confirm the file, module and procedure. A macro can touch more
   than the active document.

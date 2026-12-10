@@ -56,14 +56,21 @@ verification: {rebuild: true, expect: {bodies: 1}}
 * Ops (37): sketch (with `constraints`/`dimensions`), extrude, cut, revolve, sweep, loft,
   rib, hole, fillet, chamfer, shell, pattern, plane, axis, point, dimension, edit,
   configuration, material, appearance, body_as_part, base_flange, edge_flange, hem,
-  sheet_metal, component, mate, explode, sheet, view, annotate, table, properties, save, export,
-  render, scene, decal, macro. Each one's fields: `describe_cad_ops`.
+  sheet_metal, component, fastener, mate, explode, sheet, view, annotate, table, properties, save, export,
+  render, scene, decal, macro, addin. Each one's fields: `describe_cad_ops`.
 * Standard holes (counterbore, countersink, tapped, slots; several positions): `hole_wizard` and
   `advanced_hole`. `browse_hole_wizard` lists standards, fastener types and sizes (also in
   `run_batch`); `references/hole-ops.md` has the fields.
 * Welded frames (`structural_member`, `weldment_trim`, `end_cap`, `gusset`, `weld_bead`): follow the
   `weldment-frames` skill. `browse_weldment_profiles` lists profiles; `references/weldment-ops.md`
   has the fields.
+* **Never model fasteners.** Bolts, screws, nuts, washers and pins come from the Toolbox: call
+  `browse_toolbox` (also in `run_batch`), then add a `fastener` op to the assembly plan and
+  `mate` it by id. Likewise use the `browse_*` tools (`browse_toolbox`, `browse_hole_wizard`,
+  `browse_weldment_profiles`, `list_drawing_resources`) before writing any `standard`, `size`,
+  `profile_type` or template string; never guess them.
+* `addin` loads an add-in (Toolbox, Weldments) at the start of a plan. They also load on
+  demand when an op needs them.
 
 ## A project (several documents, one call)
 

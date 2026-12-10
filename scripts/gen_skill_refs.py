@@ -86,7 +86,10 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "assembly-ops.md": (
         "Assembly ops",
         "In an `assembly` document. In a project, `file: '@<doc id>'` inserts another document's "
-        "saved file and orders it first.",
+        "saved file and orders it first. `fastener` inserts a Toolbox bolt, screw, nut or washer as a "
+        "component (never model fasteners by hand): call `browse_toolbox` first (or inside "
+        "`run_batch`) for the `standard`, `category`, `part` and `size` words; mates reference its id "
+        "like any component's. `length` is in plan units.",
         ("assembly",),
     ),
     "drawing-ops.md": (
@@ -104,7 +107,9 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "output-ops.md": (
         "Output ops",
         "Properties, saving, exports, rendering and macros, in any document type unless noted. In a "
-        "project, `save`, `properties` and `exports` on a document entry add these ops for you.",
+        "project, `save`, `properties` and `exports` on a document entry add these ops for you. `addin` "
+        "loads an add-in (Toolbox, Weldments, ...) by title, GUID or DLL path; `load_at_startup` needs "
+        "the user.",
         ("output",),
     ),
 }

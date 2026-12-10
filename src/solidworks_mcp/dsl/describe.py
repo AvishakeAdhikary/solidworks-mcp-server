@@ -76,6 +76,9 @@ EXAMPLES: dict[str, str] = {
     "direction: outward, offset: 2}",
     "gusset": "{id: Corner_Gusset, op: gusset, faces: [{of: Frame_Members, select: top, near: [0, 0, 0]}, "
     "{of: Frame_Members, select: front, near: [0, 0, 0]}], profile: triangular, d1: 40, d2: 40, thickness: 5}",
+    "fastener": "{id: Bolt_1, op: fastener, standard: ISO, category: 'Bolts and Screws/Hex Bolts and Screws', "
+    "part: 'Hex Bolt Grade AB (4014)', size: M8, length: 40, position: [20, 20, 40]}",
+    "addin": "{id: Toolbox_Addin, op: addin, name: 'SOLIDWORKS Toolbox Library'}",
     "weld_bead": "{id: Corner_Weld, op: weld_bead, faces: {of: Frame_Members, select: top}, "
     "second_faces: {of: Corner_Gusset, select: front}, size: 4, sides: both}",
 }
@@ -105,9 +108,9 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "weldment": ("structural_member", "weldment_trim", "end_cap", "gusset", "weld_bead"),
     "reference": ("plane", "axis", "point", "coordinate_system", "sketch3d"),
     "sheet_metal": ("base_flange", "edge_flange", "hem", "sheet_metal"),
-    "assembly": ("component", "mate", "explode"),
+    "assembly": ("component", "fastener", "mate", "explode"),
     "drawing": ("sheet", "view", "annotate", "table"),
-    "output": ("properties", "save", "export", "render", "scene", "decal", "macro"),
+    "output": ("properties", "save", "export", "render", "scene", "decal", "macro", "addin"),
 }
 
 

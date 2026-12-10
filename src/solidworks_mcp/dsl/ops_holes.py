@@ -1,4 +1,4 @@
-"""Hole Wizard and Advanced Hole ops.
+"""Hole Wizard and Advanced Hole ops, and Toolbox fasteners.
 
 ``hole_wizard`` cuts a Hole Wizard feature (counterbore, countersink, straight hole,
 tapped hole, pipe tap, legacy and the three slot variants) with one hole at every
@@ -9,6 +9,13 @@ Names (``type``, ``standard``, ``fastener``, ``end``, ``fit``) are words, never 
 numbers; ``browse_hole_wizard`` lists the valid standards, fastener types and sizes.
 Lengths convert to metres and angles stay in degrees, as everywhere in the DSL.
 
+``fastener`` (assembly documents) inserts a SOLIDWORKS Toolbox fastener as a component.
+It compiles to two calls: ``toolbox.prepare_fastener`` finds or makes the sized file and
+configuration, then ``assemblies.insert_component`` places it, reading ``file_path`` and
+``configuration`` from the first call (:class:`~.steps.StepResult`). It produces a
+component, so a ``mate`` can reference its id like any ``component``. ``browse_toolbox``
+lists the ``standard``, ``category``, ``part`` and ``size`` words.
+
 ``hole_wizard.options`` and an advanced element's ``custom`` carry named overrides
 of the Hole Wizard dialog's fields. Keys ending ``_diameter``, ``_depth``,
 ``_clearance`` or ``_length`` are lengths, keys ending ``_angle`` are angles.
@@ -18,15 +25,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import StrictStr, model_validator
+from pydantic import StrictBool, StrictStr, field_validator, model_validator
 
 from ..ops import holes
 from ..util.result import ToolError
 from .errors import DslError, join_path
 from .ir import FeatureNode
-from .registry import _PART, CompileState, OpSpec, _lengths, _require_bool
+from .registry import _ASSEMBLY, _PART, CompileState, OpSpec, _lengths, _require_bool
 from .schema import Expr, FeatureBase, SelectorSpec
-from .steps import OpCall, SelectorArg
+from .steps import OpCall, SelectorArg, StepResult
 
 HoleType = Literal[tuple(holes.HOLE_TYPES)]  # type: ignore[valid-type]
 EndCondition = Literal[tuple(holes.END_CONDITIONS)]  # type: ignore[valid-type]
@@ -332,6 +339,59 @@ _ELEMENT_VARIANTS = {
 
 
 # ---------------------------------------------------------------------------
+# fastener (Toolbox)
+# ---------------------------------------------------------------------------
+
+
+class FastenerOp(FeatureBase):
+    op: Literal["fastener"]
+    #: Toolbox standard folder, as ``browse_toolbox`` lists it (``ISO``, ``ANSI Inch``, ...).
+    standard: StrictStr
+    #: Category of that standard (``Bolts and Screws/Hex Head``, ``Nuts``, ``Washers``, ...).
+    category: StrictStr
+    #: The part within the category, e.g. ``Hex Bolt - Grade AB ISO 4014``.
+    part: StrictStr
+    #: Size as the catalog writes it: ``M8``, ``1/4-20``, ...
+    size: StrictStr
+    #: Fastener length (screws and bolts), in plan units.
+    length: Expr | None = None
+    #: Where the component's bounding-box centre goes, ``[x, y, z]``, as for ``component``.
+    position: list[Expr] | None = None
+    #: Fix the instance (usually leave it floating and mate it).
+    fixed: StrictBool | None = None
+    #: Folder for a sized copy when the Toolbox master lacks the size.
+    target_dir: StrictStr | None = None
+
+    @field_validator("standard", "category", "part", "size")
+    @classmethod
+    def _word(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be empty (browse_toolbox lists the words)")
+        return value
+
+
+def _compile_fastener(node: FeatureNode, state: CompileState):
+    a = node.args
+    prepare = {
+        "standard": a["standard"],
+        "category": a["category"],
+        "part": a["part"],
+        "size": a["size"],
+        "length": a.get("length"),
+        "target_dir": a.get("target_dir"),
+        "unit": "m",
+    }
+    insert = {
+        "file_path": StepResult(0, "file_path"),
+        "configuration": StepResult(0, "configuration"),
+        "position": list(a["position"]) if a.get("position") else None,
+        "fixed": a.get("fixed"),
+        "unit": "m",
+    }
+    return [OpCall("toolbox.prepare_fastener", prepare), OpCall("assemblies.insert_component", insert)], 1
+
+
+# ---------------------------------------------------------------------------
 # specs
 # ---------------------------------------------------------------------------
 
@@ -372,6 +432,18 @@ def specs() -> dict:
                 "far": _normalize_stack,
             },
             variants=_ELEMENT_VARIANTS,
+        ),
+        "fastener": OpSpec(
+            name="fastener",
+            model=FastenerOp,
+            produces="component",
+            compile=_compile_fastener,
+            result_key="component",
+            summary="Insert a Toolbox fastener (bolt, screw, nut, washer, pin) sized for the assembly as a "
+            "component; mates can reference its id. Never model fasteners by hand.",
+            doc_types=_ASSEMBLY,
+            fields={"length": "length"},
+            normalize={"position": _lengths(3)},
         ),
     }
 

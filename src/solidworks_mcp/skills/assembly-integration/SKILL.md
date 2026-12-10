@@ -68,6 +68,24 @@ saved and closed before the assembly loads them.
 `of` names a component id from the plan. For a component that already exists, use
 `component: "Pin-1"` (the instance name) instead.
 
+## Toolbox fasteners (never model a bolt)
+
+1. `browse_toolbox()` for the standards, then `standard`, `category`, `part` and `size` one
+   level at a time (all in one `run_batch`). The last call returns a ready-to-paste `fastener`
+   op.
+2. Add the op to the assembly plan. It inserts the sized Toolbox file as a component, so a
+   `mate` can name its id like any `component`; give `length` for screws and bolts:
+
+   ```yaml
+   - {id: Bolt_1, op: fastener, standard: ISO, category: "Bolts and Screws/Hex Bolts and Screws", part: "Hex Bolt Grade AB (4014)", size: M8, length: 40, position: [20, 20, 40]}
+   - {id: Bolt_1_Seat, op: mate, type: coincident, entities: [{of: Bolt_1, kind: face, index: 0}, {of: Base_Plate_1, kind: face, index: 1}]}
+   ```
+
+   Face indices come from `analyze_assembly(analysis_type="faces")`, as for any mate.
+3. A size missing from the Toolbox master is made in a copy next to the assembly
+   (`target_dir`), never in the shared Toolbox library. The `TOOLBOX_SIZE_UNAVAILABLE` error
+   lists the sizes that exist.
+
 ## Validate
 
 In one `run_batch`:
