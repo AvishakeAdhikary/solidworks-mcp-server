@@ -67,6 +67,10 @@ TARGETS = frozenset(
         "addins.add_addin",
         # Curves.
         "curves.create_curve",
+        # Surfaces.
+        "surfaces.create_surface",
+        "surfaces.edit_surface",
+        "surfaces.thicken",
     }
 )
 

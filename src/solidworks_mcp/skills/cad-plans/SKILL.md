@@ -55,7 +55,7 @@ verification: {rebuild: true, expect: {bodies: 1}}
 * Expressions: `$width / 2 + 1`, unit suffixes `"5in"`. `after: [ids]` forces order.
 * Ops: sketch (with `constraints`/`dimensions`), extrude, cut, revolve, sweep, loft,
   rib, hole, fillet, chamfer, shell, pattern, plane, axis, point, coordinate_system, sketch3d,
-  curve, dimension, edit,
+  curve, surface, surface_edit, thicken, dimension, edit,
   configuration, material, appearance, body_as_part, base_flange, edge_flange, hem,
   sheet_metal, component, fastener, mate, explode, sheet, view, annotate, table, properties, save, export,
   render, scene, decal, macro, addin. Each one's fields: `describe_cad_ops`.
@@ -65,6 +65,8 @@ verification: {rebuild: true, expect: {bodies: 1}}
 * Curves (one `curve` op: xyz_points, reference_points, helix, spiral, split_line, projected,
   composite): `references/curve-ops.md` has the fields; a helix or composite curve's id is a
   sweep `path`.
+* Surfaces (`surface` with a `type`, `surface_edit`, `thicken`): `references/surface-ops.md` has the
+  fields; sew with `surface_edit` `type: knit`, then `thicken`. A surface fillet is `fillet` with faces.
 * Welded frames (`structural_member`, `weldment_trim`, `end_cap`, `gusset`, `weld_bead`): follow the
   `weldment-frames` skill. `browse_weldment_profiles` lists profiles; `references/weldment-ops.md`
   has the fields.

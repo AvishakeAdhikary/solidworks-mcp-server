@@ -80,6 +80,10 @@ EXAMPLES: dict[str, str] = {
     "part: 'Hex Bolt Grade AB (4014)', size: M8, length: 40, position: [20, 20, 40]}",
     "addin": "{id: Toolbox_Addin, op: addin, name: 'SOLIDWORKS Toolbox Library'}",
     "curve": "{id: Spring_Helix, op: curve, type: helix, sketch: Spring_Base, pitch: 8, revolutions: 10}",
+    "surface": "{id: Skin, op: surface, type: extrude, sketch: Skin_Profile, depth: 40}",
+    "surface_edit": "{id: Sew, op: surface_edit, type: knit, bodies: {type: sheet, count: all}, "
+    "try_solid: true}",
+    "thicken": "{id: Wall, op: thicken, bodies: {type: sheet, select: largest}, thickness: 2, side: side1}",
     "weld_bead": "{id: Corner_Weld, op: weld_bead, faces: {of: Frame_Members, select: top}, "
     "second_faces: {of: Corner_Gusset, select: front}, size: 4, sides: both}",
 }
@@ -109,6 +113,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "weldment": ("structural_member", "weldment_trim", "end_cap", "gusset", "weld_bead"),
     "reference": ("plane", "axis", "point", "coordinate_system", "sketch3d"),
     "curves": ("curve",),
+    "surfaces": ("surface", "surface_edit", "thicken"),
     "sheet_metal": ("base_flange", "edge_flange", "hem", "sheet_metal"),
     "assembly": ("component", "fastener", "mate", "explode"),
     "drawing": ("sheet", "view", "annotate", "table"),

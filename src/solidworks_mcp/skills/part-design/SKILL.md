@@ -100,6 +100,33 @@ features:
   - {id: Coil, op: sweep, profile: Wire_Sketch, path: Coil_Helix}
 ```
 
+## Surfaces
+
+For shapes a solid feature cannot make (a skin, a blend, a trimmed patch), model surfaces, then
+turn them into a solid. Fields: `references/surface-ops.md` of `cad-plans`.
+
+* `surface` with a `type`: `extrude`, `revolve`, `sweep`, `loft`, `boundary`, `fill`, `planar`,
+  `offset`, `ruled`, `radiate`, `mid`, `flatten`. A sweep `path` or a boundary profile may be a
+  `curve` id. `freeform`, `parting` and `from_mesh` work only where SolidWorks exposes an API and
+  may fail with `UNSUPPORTED_CAPABILITY`.
+* `surface_edit` with a `type`: `knit` (sew sheet `bodies`), `extend`, `delete_face`,
+  `replace_face`, `delete_hole`, `cut` (cut a solid with a surface), `trim`, `untrim`.
+* On SolidWorks 2023, `trim`, `untrim` and `ruled` failed in testing (`SURFACE_FAILED`): shape a
+  patch with `delete_face`, `cut` or a smaller profile instead, and put any `trim` last.
+* `thicken` makes the sheet body a solid (`side`, or `cut: true`), or use `fill_volume` on a closed
+  knit body. Pick sheet bodies with `bodies: {type: sheet, count: all}`.
+* A surface fillet is the existing `fillet` op with face selections.
+
+```yaml
+version: 1
+document: {type: part, mode: new, name: Skin_Panel}
+units: mm
+features:
+  - {id: Skin_Profile, op: sketch, plane: front, entities: [{type: circle, cx: 0, cy: 0, radius: 30}]}
+  - {id: Skin, op: surface, type: extrude, sketch: Skin_Profile, depth: 40}
+  - {id: Skin_Solid, op: thicken, bodies: {of: Skin, type: sheet}, thickness: 2, side: side1}
+```
+
 ## Welded frames
 
 For frames from tube, pipe, angle or channel, use the weldment ops (`structural_member`,

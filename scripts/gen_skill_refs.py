@@ -64,6 +64,26 @@ FILES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "curve's id as a sweep `path`.",
         ("curves",),
     ),
+    "surface-ops.md": (
+        "Surface ops",
+        "Surface bodies, in three ops. `surface` takes a `type`: `extrude`, `revolve` (from a "
+        "`sketch`), `sweep` (`profiles` with one sketch or curve, plus `path`), `loft` and `boundary` "
+        "(`profiles`, two or more for boundary), `fill` (`edges` and/or `segments` closing a "
+        "boundary), `planar` (a `sketch` or `edges`), `offset`, `mid` and `flatten` (`faces`), "
+        "`ruled` and `radiate` (`edges` plus `distance`; radiate also a `plane`), and `freeform`, "
+        "`parting`, `from_mesh` only where SolidWorks exposes an API (they may fail with "
+        "`UNSUPPORTED_CAPABILITY`). `surface_edit` takes a `type`: `trim` (`keep_faces` plus a `tool` "
+        "or `tool_bodies`, or mutual with `bodies`), `untrim`, `extend`, `knit` (sew sheet `bodies`), "
+        "`delete_face`, `replace_face`, `delete_hole` and `cut`. `thicken` turns a sheet body into a "
+        "solid, or cuts with it (`cut: true`). Each type takes only its own fields; others are "
+        "rejected when the plan is validated. `sketch`, `profiles`, `path`, `guides`, `axis`, `plane` "
+        "and `tool` are plan ids or names already in the model (a sweep `path` or a boundary profile "
+        "may be a curve). `faces`, `edges` and `bodies` are selectors that also reach sheet bodies "
+        "(`bodies: {type: sheet, count: all}`); a fill's `segments` is a list of segment selectors, "
+        "each with `of: <sketch id>`. A surface fillet is the `fillet` op with face selections. "
+        "Lengths are plan units, angles degrees.",
+        ("surfaces",),
+    ),
     "hole-ops.md": (
         "Hole Wizard and Advanced Hole ops",
         "`hole_wizard` and `advanced_hole` cut standard holes (counterbore, countersink, straight, "

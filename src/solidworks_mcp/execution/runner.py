@@ -43,6 +43,7 @@ from ..ops import (
     sheets,
     sketch3d,
     sketches,
+    surfaces,
     tables,
     toolbox,
     weldments,
@@ -105,6 +106,10 @@ TARGETS: dict[str, Callable[..., dict]] = {
     "addins.add_addin": addins.add_addin,
     # Curves.
     "curves.create_curve": curves.create_curve,
+    # Surfaces.
+    "surfaces.create_surface": surfaces.create_surface,
+    "surfaces.edit_surface": surfaces.edit_surface,
+    "surfaces.thicken": surfaces.thicken,
 }
 
 

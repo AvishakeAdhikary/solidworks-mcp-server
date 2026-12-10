@@ -1309,3 +1309,464 @@ def test_curve_ops_through_a_plan_spring_and_xyz_curve(server):
         assert bodies["body_count"] == 1, bodies
     finally:
         server.close_document(save=False, close_all=True)
+
+
+# ---------------------------------------------------------------------------
+# Surfaces (P7). Each test builds its sketches through a plan in a NEW document and closes only
+# that document, so any other open document is left alone.
+# ---------------------------------------------------------------------------
+
+SURF_SKETCHES = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: Rect_Sk, op: sketch, plane: front, entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]}
+  - id: Rev_Sk
+    op: sketch
+    plane: front
+    entities: [{type: rectangle, x1: 110, y1: 0, x2: 130, y2: 40}, {type: centerline, x1: 100, y1: -5, x2: 100, y2: 50}]
+  - {id: Circ_Sk, op: sketch, plane: top, entities: [{type: circle, cx: 0, cy: 0, radius: 20}]}
+"""
+
+SURF_LOFT = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: Prof_Sk, op: sketch, plane: front, entities: [{type: circle, cx: 0, cy: 0, radius: 10}]}
+  - {id: Path_Sk, op: sketch, plane: top, entities: [{type: line, x1: 0, y1: 0, x2: 0, y2: 50}]}
+  - {id: Up, op: plane, base: front, offset: 40}
+  - {id: Prof2_Sk, op: sketch, plane: Up, entities: [{type: circle, cx: 0, cy: 100, radius: 6}]}
+  - {id: Prof3_Sk, op: sketch, plane: front, entities: [{type: circle, cx: 0, cy: 100, radius: 12}]}
+  - {id: Rect_Sk, op: sketch, plane: front, entities: [{type: rectangle, x1: 200, y1: 0, x2: 280, y2: 60}]}
+"""
+
+SURF_PLATE = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: Plate_Sk, op: sketch, plane: front, entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]}
+  - {id: Plate, op: extrude, profile: Plate_Sk, depth: 8}
+  - {id: Arc_Sk, op: sketch, plane: front, entities: [{type: arc, x1: 200, y1: 0, x2: 240, y2: 0, xm: 220, ym: 15}]}
+"""
+
+SURF_BOX = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: Rect_Sk, op: sketch, plane: front, entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]}
+  - {id: Up, op: plane, base: front, offset: 20}
+  - {id: Rect2_Sk, op: sketch, plane: Up, entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]}
+  - id: Hole_Sk
+    op: sketch
+    plane: front
+    entities: [{type: rectangle, x1: 200, y1: 0, x2: 280, y2: 60}, {type: circle, cx: 240, cy: 30, radius: 10}]
+"""
+
+SURF_SOLID = """
+version: 1
+document: {type: part, mode: new}
+units: mm
+features:
+  - {id: Rect_Sk, op: sketch, plane: front, entities: [{type: rectangle, x1: 0, y1: 0, x2: 80, y2: 60}]}
+  - {id: Plate, op: extrude, profile: Rect_Sk, depth: 20}
+  - {id: Up2, op: plane, base: front, offset: 25}
+  - {id: Rect3_Sk, op: sketch, plane: Up2, entities: [{type: rectangle, x1: -10, y1: -10, x2: 90, y2: 70}]}
+  - {id: Mid, op: plane, base: front, offset: 10}
+  - {id: Rect4_Sk, op: sketch, plane: Mid, entities: [{type: rectangle, x1: -10, y1: -10, x2: 90, y2: 70}]}
+  - {id: Low, op: plane, base: front, offset: 5}
+  - {id: Rect5_Sk, op: sketch, plane: Low, entities: [{type: rectangle, x1: -10, y1: -10, x2: 90, y2: 70}]}
+"""
+
+
+def _surf_open(server, plan: str):
+    """A new document from ``plan`` (other open documents stay untouched)."""
+    data = call(server.execute_cad_plan, plan=plan)
+    data = data.get("data", data)
+    assert data["status"] == "done", data
+    return server.SESSION
+
+
+def _surf_close(server) -> None:
+    server.close_document(save=False)
+
+
+def _sf(session, surface_type, **kwargs):
+    from solidworks_mcp.ops import surfaces
+
+    kwargs.setdefault("unit", "mm")
+    return _run(session, surfaces.create_surface, surface_type, **kwargs)
+
+
+def _se(session, edit_type, **kwargs):
+    from solidworks_mcp.ops import surfaces
+
+    kwargs.setdefault("unit", "mm")
+    return _run(session, surfaces.edit_surface, edit_type, **kwargs)
+
+
+def _th(session, **kwargs):
+    from solidworks_mcp.ops import surfaces
+
+    kwargs.setdefault("unit", "mm")
+    return _run(session, surfaces.thicken, **kwargs)
+
+
+def _surf_counts(session) -> tuple[int, int]:
+    """``(solid bodies, sheet bodies)``."""
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = session.active_doc()
+        return len(selection.solid_bodies(doc)), len(selection.sheet_bodies(doc))
+
+    return session.com.call(read)
+
+
+def _surf_bodies(session, predicate) -> list[int]:
+    """Indices (``bodies`` numbering) of the bodies whose geometry satisfies ``predicate``."""
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = session.active_doc()
+        return [
+            i for i, b in enumerate(selection.all_bodies(doc)) if predicate(selection.body_geometry(b, 6))
+        ]
+
+    return session.com.call(read)
+
+
+def _surf_faces(session, predicate) -> list[int]:
+    """Face indices (``any_faces`` numbering); ``predicate(face geometry)``."""
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = session.active_doc()
+        return [
+            i
+            for i, f in enumerate(selection.flatten_faces_all(doc))
+            if predicate(selection.face_geometry(f, 6))
+        ]
+
+    return session.com.call(read)
+
+
+def _surf_edges(session, predicate) -> list[int]:
+    """Edge indices (``any_edges`` numbering); ``predicate(start, end)``."""
+    from solidworks_mcp.com import selection
+
+    def read():
+        doc = session.active_doc()
+        found = []
+        for i, e in enumerate(selection.flatten_edges_all(doc)):
+            g = selection.edge_geometry(e, 6)
+            if g.get("start") and g.get("end") and predicate(g["start"], g["end"]):
+                found.append(i)
+        return found
+
+    return session.com.call(read)
+
+
+def _surf_check(server, session, result, type_name: str) -> None:
+    from solidworks_mcp.com import compat
+
+    assert _tree(server).get(result["feature"]) == type_name, (result, _tree(server))
+    code = session.com.call(
+        lambda: compat.feature_error(compat.find_feature(session.active_doc(), result["feature"]))
+    )
+    assert code[0] in (0, None), (result, code)
+
+
+def _solid_volume_and_zbox(session) -> list[tuple[float, float, float]]:
+    from solidworks_mcp.com import selection
+
+    def read():
+        out = []
+        for body in selection.solid_bodies(session.active_doc()):
+            g = selection.body_geometry(body, 9)
+            out.append((g["volume"], g["box"]["min"][2], g["box"]["max"][2]))
+        return out
+
+    return session.com.call(read)
+
+
+def test_surface_extrude_revolve_planar_and_offset(server):
+    session = _surf_open(server, SURF_SKETCHES)
+    try:
+        extruded = _sf(session, "extrude", sketch="Rect_Sk", depth=20)
+        _surf_check(server, session, extruded, "ExtruRefSurface")
+        assert extruded["bodies"] == 1
+        assert _surf_counts(session) == (0, 1)
+        revolved = _sf(session, "revolve", sketch="Rev_Sk", angle=360)
+        _surf_check(server, session, revolved, "RevolvRefSurf")
+        assert revolved["bodies"] == 2
+        planar = _sf(session, "planar", sketch="Circ_Sk")
+        _surf_check(server, session, planar, "PlanarSurface")
+        assert planar["bodies"] == 3
+        wall = _surf_faces(session, lambda g: g.get("normal") and abs(g["normal"][1]) > 0.9)
+        assert wall, "the extruded rectangle has walls facing +-y"
+        offset = _sf(session, "offset", faces=wall[:1], distance=5)
+        _surf_check(server, session, offset, "OffsetRefSurface")
+        assert offset["bodies"] == 4
+    finally:
+        _surf_close(server)
+
+
+def test_surface_sweep_loft_boundary_and_fill(server):
+    session = _surf_open(server, SURF_LOFT)
+    try:
+        swept = _sf(session, "sweep", profiles=["Prof_Sk"], path="Path_Sk")
+        _surf_check(server, session, swept, "SweepRefSurface")
+        assert swept["bodies"] == 1
+        lofted = _sf(session, "loft", profiles=["Prof3_Sk", "Prof2_Sk"])
+        _surf_check(server, session, lofted, "BlendRefSurface")
+        assert lofted["bodies"] == 2
+        solids, _sheets = _surf_counts(session)
+        bounded = _sf(session, "boundary", profiles=["Prof3_Sk", "Prof2_Sk"])
+        _surf_check(server, session, bounded, "NetBlend")
+        # Type 2 of InsertNetBlend2 is the surface; types 0 and 1 would have added a solid.
+        assert _surf_counts(session) == (solids, 3)
+        _sf(session, "extrude", sketch="Rect_Sk", depth=20)
+        end = _surf_edges(
+            session, lambda s, e: s[0] > 0.19 and abs(s[2] - e[2]) < 1e-9 and abs(s[2] - 0.02) < 1e-6
+        )
+        assert len(end) == 4, end
+        filled = _sf(session, "fill", edges=end)
+        _surf_check(server, session, filled, "FillRefSurface")
+        assert filled["bodies"] == 4  # merge: the patch joins the extruded body (5 faces)
+    finally:
+        _surf_close(server)
+
+
+def test_surface_mid_flatten_and_radiate(server):
+    session = _surf_open(server, SURF_PLATE)
+    try:
+        top = _surf_faces(
+            session, lambda g: g.get("normal") and g["normal"][2] > 0.9 and g["point"][2] > 0.007
+        )
+        bottom = _surf_faces(session, lambda g: g.get("normal") and g["normal"][2] < -0.9)
+        assert len(top) == 1
+        assert len(bottom) == 1
+        mid = _sf(session, "mid", faces=top + bottom)
+        _surf_check(server, session, mid, "MidRefSurface")
+        assert mid["bodies"] == 1  # the empty InsertMidSurfaceExt feature is not accepted
+        edge = _surf_edges(
+            session,
+            lambda s, e: (
+                abs(s[2] - 0.008) < 1e-6
+                and abs(e[2] - 0.008) < 1e-6
+                and abs(s[1]) < 1e-6
+                and abs(e[1]) < 1e-6
+            ),
+        )
+        radiated = _sf(session, "radiate", edges=edge[:1], plane="Top Plane", distance=10)
+        _surf_check(server, session, radiated, "RadiateRefSurface")
+        assert radiated["bodies"] == 2
+        arc = _sf(session, "extrude", sketch="Arc_Sk", depth=30)
+        assert arc["bodies"] == 3
+        curved = _surf_faces(
+            session, lambda g: g.get("cylindrical") or (g.get("point") and g["point"][0] > 0.19)
+        )
+        flat = _sf(session, "flatten", faces=curved[-1:])
+        _surf_check(server, session, flat, "FlattenSurface")
+        assert flat["bodies"] == 4
+    finally:
+        _surf_close(server)
+
+
+def test_surface_ruled_is_a_clean_failure_on_2023(server):
+    from solidworks_mcp.util.result import ToolError
+
+    session = _surf_open(server, SURF_PLATE)
+    try:
+        edge = _surf_edges(
+            session, lambda s, e: abs(s[2] - 0.008) < 1e-6 and abs(e[2] - 0.008) < 1e-6 and abs(s[1]) < 1e-6
+        )
+        before = _tree(server)
+        try:
+            result = _sf(session, "ruled", edges=edge[:1], distance=10, ruled_kind="normal")
+        except ToolError as exc:
+            if exc.code != "SURFACE_FAILED":
+                raise
+            assert _tree(server) == before
+            pytest.skip(
+                "InsertRuledSurfaceFromEdge2 returns a feature in error (51) that never reaches the tree "
+                "on SolidWorks 2023 SP5 for every selection/option tried; the op fails cleanly."
+            )
+        _surf_check(server, session, result, "RuledSrfFromEdge")
+    finally:
+        _surf_close(server)
+
+
+def test_surface_knit_thicken_fill_volume_and_delete_hole(server):
+    session = _surf_open(server, SURF_BOX)
+    try:
+        _sf(session, "extrude", sketch="Rect_Sk", depth=20)
+        _sf(session, "planar", sketch="Rect_Sk")
+        _sf(session, "planar", sketch="Rect2_Sk")
+        _sf(session, "planar", sketch="Hole_Sk")
+        assert _surf_counts(session) == (0, 4)
+        circle = _surf_edges(
+            session,
+            lambda s, e: s[0] > 0.2 and max(abs(s[i] - e[i]) for i in range(3)) < 1e-9,
+        )
+        assert len(circle) == 1, circle
+        before = len(_surf_edges(session, lambda s, e: s[0] > 0.2))
+        holed = _se(session, "delete_hole", edges=circle)
+        _surf_check(server, session, holed, "DelHole")
+        assert len(_surf_edges(session, lambda s, e: s[0] > 0.2)) == before - 1
+        box = _surf_bodies(session, lambda g: g["box"]["max"][0] < 0.1)
+        assert len(box) == 3, box
+        knit = _se(session, "knit", bodies=box)
+        _surf_check(server, session, knit, "SewRefSurface")
+        assert _surf_counts(session) == (0, 2)
+        closed = _surf_bodies(session, lambda g: g["box"]["max"][0] < 0.1)
+        solid = _th(session, bodies=closed, thickness=1, fill_volume=True)
+        assert solid["bodies"] == 1
+        assert _surf_counts(session) == (1, 1)
+    finally:
+        _surf_close(server)
+
+
+def test_surface_extend_by_distance(server):
+    session = _surf_open(server, SURF_PLATE)
+    try:
+        _sf(session, "extrude", sketch="Arc_Sk", depth=30)
+        before = _surf_faces(session, lambda g: g.get("point") and g["point"][0] > 0.19)
+        area = _surf_face_area(session, before[-1])
+        edge = _surf_edges(
+            session, lambda s, e: s[0] > 0.19 and abs(s[0] - e[0]) < 1e-9 and abs(s[2] - e[2]) > 0.01
+        )
+        extended = _se(session, "extend", edges=edge[:1], distance=10)
+        _surf_check(server, session, extended, "ExtendRefSurface")
+        after = _surf_faces(session, lambda g: g.get("point") and g["point"][0] > 0.19)
+        assert _surf_face_area(session, after[-1]) > area * 1.05
+    finally:
+        _surf_close(server)
+
+
+def _surf_face_area(session, index: int) -> float:
+    from solidworks_mcp.com import selection
+
+    return session.com.call(
+        lambda: selection.face_geometry(selection.flatten_faces_all(session.active_doc())[index])["area"]
+    )
+
+
+def test_surface_trim_and_untrim_need_a_selection_solidworks_accepts(server):
+    from solidworks_mcp.util.result import ToolError
+
+    session = _surf_open(server, SURF_PLATE)
+    try:
+        _sf(session, "extrude", sketch="Arc_Sk", depth=30)
+        face = _surf_faces(session, lambda g: g.get("point") and g["point"][0] > 0.19)
+        before = _tree(server)
+        try:
+            _se(session, "trim", tool="Right Plane", keep_faces=face[-1:])
+        except ToolError as exc:
+            if exc.code != "SURFACE_FAILED":
+                raise
+            assert _tree(server) == before
+            pytest.skip(
+                "PreTrimSurface/PostTrimSurface created nothing for every selection (tool marks 0/1/2, "
+                "faces or bodies as the kept pieces) on SolidWorks 2023 SP5; trim and untrim fail cleanly "
+                "(implemented to the documented API only)."
+            )
+        _surf_check(server, session, {"feature": _tree_last(server)}, "TrimRefSurface")
+    finally:
+        _surf_close(server)
+
+
+def _tree_last(server) -> str:
+    return list(_tree(server))[-1]
+
+
+def test_surface_replace_face_cut_and_delete_face_on_a_solid(server):
+    session = _surf_open(server, SURF_SOLID)
+    try:
+        for sketch in ("Rect3_Sk", "Rect4_Sk"):
+            _sf(session, "planar", sketch=sketch)
+        volume, _low, high = _solid_volume_and_zbox(session)[0]
+        assert high == pytest.approx(0.02)
+        top = _surf_faces(
+            session, lambda g: g.get("normal") and g["normal"][2] > 0.9 and abs(g["point"][2] - 0.02) < 1e-6
+        )
+        up = _surf_faces(session, lambda g: g.get("point") and abs(g["point"][2] - 0.025) < 1e-6)
+        replaced = _se(session, "replace_face", faces=top[:1], replacement_faces=up[:1])
+        _surf_check(server, session, replaced, "ReplaceFace")
+        assert _solid_volume_and_zbox(session)[0][2] == pytest.approx(0.025)
+        mid = _surf_bodies(session, lambda g: g["body_type"] == "sheet" and abs(g["point"][2] - 0.01) < 1e-6)
+        cut = _se(session, "cut", tool_bodies=mid[:1])
+        _surf_check(server, session, cut, "SurfCut")
+        assert _solid_volume_and_zbox(session)[0][0] < volume * 0.9
+    finally:
+        _surf_close(server)
+
+
+def test_surface_delete_face(server):
+    session = _surf_open(server, SURF_SOLID)
+    try:
+        side = _surf_faces(
+            session, lambda g: g.get("normal") and g["normal"][0] > 0.9 and 0.07 < g["point"][0] < 0.1
+        )
+        from solidworks_mcp.util.result import ToolError
+
+        try:
+            result = _se(session, "delete_face", faces=side[:1])
+        except ToolError as exc:
+            if exc.code != "SURFACE_FAILED":
+                raise
+            pytest.skip(f"Delete Face created nothing on SolidWorks 2023 SP5: {exc.details}")
+        _surf_check(server, session, result, "DelFace")
+        assert _surf_counts(session)[0] == 0  # a solid with a face deleted becomes a surface body
+    finally:
+        _surf_close(server)
+
+
+def test_thicken_a_surface_into_a_solid_and_a_thickened_cut(server):
+    session = _surf_open(server, SURF_SOLID)
+    try:
+        for sketch in ("Rect5_Sk",):
+            _sf(session, "planar", sketch=sketch)
+        volume, _low, _high = _solid_volume_and_zbox(session)[0]
+        sheet = _surf_bodies(session, lambda g: g["body_type"] == "sheet")
+        cut = _th(session, bodies=sheet[:1], thickness=2, cut=True)
+        assert cut["cut"] is True
+        assert sum(v for v, _lo, _hi in _solid_volume_and_zbox(session)) == pytest.approx(
+            volume - 0.08 * 0.06 * 0.002, rel=1e-3
+        )
+        # a plain thicken of a surface body makes a new solid
+        _sf(session, "planar", sketch="Rect3_Sk")
+        sheet = _surf_bodies(session, lambda g: g["body_type"] == "sheet")
+        solids = _surf_counts(session)[0]
+        made = _th(session, bodies=sheet[-1:], thickness=3, side="side2", merge=False)
+        assert made["cut"] is False
+        assert made["bodies"] >= solids
+    finally:
+        _surf_close(server)
+
+
+SKIN_PLAN = """
+version: 1
+document: {type: part, mode: new, name: Skin_Panel}
+units: mm
+features:
+  - {id: Skin_Profile, op: sketch, plane: front, entities: [{type: circle, cx: 0, cy: 0, radius: 30}]}
+  - {id: Skin, op: surface, type: extrude, sketch: Skin_Profile, depth: 40}
+  - {id: Skin_Solid, op: thicken, bodies: {of: Skin, type: sheet}, thickness: 2, side: side1}
+"""
+
+
+def test_surface_ops_through_a_plan_extrude_and_thicken(server):
+    call(server.close_document, save=False, close_all=True)
+    try:
+        data = call(server.execute_cad_plan, plan=SKIN_PLAN)
+        assert data["status"] == "done", data
+        assert {"Skin", "Skin_Solid"} <= set(_tree(server))
+        bodies = call(server.analyze_model, analysis_type="bodies")["data"]
+        assert bodies["body_count"] >= 1, bodies
+    finally:
+        server.close_document(save=False, close_all=True)

@@ -7,6 +7,7 @@ These stand in for SolidWorks only. Tests drive the *real* ``SolidWorksSession``
 
 from .curves import FakeCurves, FakeRefPoint, FakeSketchSegment, add_ref_point, add_sketch
 from .geometry import FakeBody, FakeCurve, FakeEdge, FakeFace, FakeSurface, box_body
+from .surfaces import FakeSurfaces, add_sheet, sheet_body
 from .sw import (
     FakeApp,
     FakeAssembly,
@@ -78,6 +79,9 @@ __all__ = [
     "FakeView",
     "FakeWeldments",
     "FakeCurves",
+    "FakeSurfaces",
+    "add_sheet",
+    "sheet_body",
     "FakeRefPoint",
     "FakeSketchSegment",
     "add_ref_point",

@@ -21,7 +21,7 @@ automatically at connect time (see [Version support](#version-support)).
 
 58 tools covering parts, assemblies, drawings, sheet metal, analysis and export, plus:
 
-* a validated YAML **CAD plan language** with 51 ops that builds a whole part, or a whole
+* a validated YAML **CAD plan language** with 54 ops that builds a whole part, or a whole
   **project** of parts, assemblies and drawings, in **one call**. It has loops
   (`repeat`/`for_each`), `@doc` references, industry-standard file names and folders, and
   resume after a failure ([docs/dsl.md](docs/dsl.md));
@@ -447,7 +447,7 @@ See [docs/sheet-metal.md](docs/sheet-metal.md).
 |---|---|
 | `inspect_cad_plan` | Validate a plan, project or `.yaml` path without touching SolidWorks: order, paths, naming, every problem. |
 | `execute_cad_plan` | Build a plan or a whole project in one call: checkpoints, partial-failure reporting, resume, verification. |
-| `describe_cad_ops` | Fields, types, units, defaults and an example for any of the 51 ops. Offline. |
+| `describe_cad_ops` | Fields, types, units, defaults and an example for any of the 54 ops. Offline. |
 | `run_batch` | Run any chain of tool calls in one round trip; `$ref` passes results along. |
 | `browse_hole_wizard` | Hole Wizard standards, fastener types and sizes (from the Toolbox database) with a ready-to-paste `hole_wizard` snippet. Offline; works inside `run_batch`. |
 | `list_drawing_resources` | Paper sizes, sheet formats, drawing templates and table templates the `sheet` and `table` plan ops accept. Read-only; `paper_sizes` works offline; works inside `run_batch`. |
