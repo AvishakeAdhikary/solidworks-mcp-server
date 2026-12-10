@@ -7,17 +7,24 @@ and the skill plans. Regenerate it only when an op is *added* (new keys), never 
 paper over a changed hash::
 
     uv run python tests/test_plan_id_golden.py --write
+
+A project's ``project_id`` includes absolute output paths, so it differs between
+checkouts and operating systems. Project plans are pinned by a fingerprint of the
+same content with the project root replaced by a placeholder.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
 from solidworks_mcp import dsl
+from solidworks_mcp.dsl import project
 from solidworks_mcp.dsl.describe import EXAMPLES
+from solidworks_mcp.dsl.ir import _canonical, digest
 from solidworks_mcp.dsl.registry import REGISTRY
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,11 +42,45 @@ def example_hash(op: str) -> str:
     return ir.nodes[0].node_hash
 
 
+def _portable(value, root: str):
+    """``value`` with paths under ``root`` rewritten to ``<root>/...``."""
+    if isinstance(value, dict):
+        return {k: _portable(v, root) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_portable(v, root) for v in value]
+    if isinstance(value, str) and value.startswith(root):
+        return "<root>" + value[len(root) :].replace("\\", "/")
+    return value
+
+
+def project_fingerprint(path: Path) -> str:
+    raw, base_dir = project.load_source(str(path))
+    pir = project.prepare_project(raw, base_dir)
+    documents = [
+        {
+            "id": doc.id,
+            "path": str(doc.path),
+            "document": doc.ir.document,
+            "units": doc.ir.units,
+            "verification": doc.ir.verification,
+            "nodes": [
+                {"id": n.id, "op": n.op, "args": n.args, "selectors": n.selectors} for n in doc.ir.nodes
+            ],
+        }
+        for doc in pir.documents
+    ]
+    return digest(_portable(_canonical(documents), str(pir.naming.root)))
+
+
+def example_plan_id(path: Path) -> str:
+    report = dsl.inspect(str(path))
+    return project_fingerprint(path) if "project_id" in report else report["plan_id"]
+
+
 def plan_ids() -> dict[str, str]:
     out = {}
     for path in sorted((ROOT / "examples" / "plans").glob("*.yaml")):
-        report = dsl.inspect(str(path))
-        out[f"examples/{path.name}"] = report.get("plan_id") or report.get("project_id")
+        out[f"examples/{path.name}"] = example_plan_id(path)
     for path in sorted((ROOT / "src" / "solidworks_mcp" / "skills").glob("*/*/SKILL.md")):
         text = path.read_text(encoding="utf-8")
         for index, block in enumerate(re.findall(r"```yaml\n(.*?)```", text, flags=re.DOTALL)):
@@ -64,6 +105,12 @@ def test_example_and_skill_plan_ids_are_unchanged():
     for key, expected in pinned.items():
         if key in current:  # a skill block may move; a changed id may not
             assert current[key] == expected, f"plan_id of {key} changed"
+
+
+def test_project_fingerprint_does_not_depend_on_the_checkout_location(tmp_path):
+    original = ROOT / "examples" / "plans" / "project_gearbox.yaml"
+    moved = Path(shutil.copy(original, tmp_path))
+    assert project_fingerprint(moved) == project_fingerprint(original)
 
 
 if __name__ == "__main__":  # pragma: no cover - fixture maintenance

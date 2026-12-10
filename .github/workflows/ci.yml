@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the installer on macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -74,13 +80,15 @@ jobs:
     # Runs the one-line installers the way users do, against this commit
     # (SOLIDWORKS_MCP_SOURCE) and a throwaway home directory: install, check the
     # client configs, doctor, re-run (idempotent), uninstall.
+    # macOS runners are not always available, so macOS only runs on request:
+    # `gh workflow run CI -f macos=true`.
     name: Installer / ${{ matrix.os }}
     needs: installer-lint
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.macos && '["windows-latest", "ubuntu-latest", "macos-latest"]' || '["windows-latest", "ubuntu-latest"]') }}
     env:
       SOLIDWORKS_MCP_SOURCE: ${{ github.workspace }}
       SOLIDWORKS_MCP_SCOPE: global
